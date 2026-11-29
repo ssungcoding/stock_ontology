@@ -157,7 +157,7 @@ def _build_pipeline_summary(
             {
                 "step": "5. Ontology (기업 관계 지식그래프)",
                 "role": "상장사·비상장 조합·임원·지분보유·채무보증·금전대여·업종·공시사건의 관계 규칙(schema.yaml)으로 1~3단계 위험 전이 경로 탐색",
-                "metrics": f"노드 8종 · 관계 9종 · 채무보증/금전대여 {contracts_count:,}건 · 공시 사건 {len(events):,}건 연결",
+                "metrics": f"보증·대여 {contracts_count:,}건 · 공시 사건 {len(events):,}건",
                 "files": ["ontology/schema.yaml", "ontology/validator.py"],
             },
         ],
@@ -179,6 +179,7 @@ def api_overview() -> dict[str, Any]:
     repo = LocalFileRepository(s.data_dir / "state")
     entities, persons, holdings, tenures, events, gold_prices, _ = repo.load_gold()
     contracts = repo.load_contracts()
+    supply_contracts = repo.load_supply_contracts()
     alerts, pending, decisions, positions, snapshots = repo.load_ops_bundle()
     go_nogo = repo._read_json("go_nogo_rules.json", [])
     poc_path = s.data_dir / "semantic" / "v_credit_contract_poc.json"
@@ -195,14 +196,22 @@ def api_overview() -> dict[str, Any]:
     for c in contracts:
         deg[c.provider_entity_id] += 1
         deg[c.counterparty_entity_id] += 1
+    supply_entities = {}
+    for c in supply_contracts:
+        for entity in (c.supplier, c.buyer):
+            supply_entities[entity.entity_id] = entity
+            deg[entity.entity_id] += 1
+    searchable = {
+        **supply_entities,
+        **{entity.entity_id: entity for entity in entities if entity.entity_type == "Company" or entity.entity_id in supply_entities},
+    }
 
     companies_raw = [
         {
             **e.model_dump(mode="json"),
             "connection_count": int(deg.get(e.entity_id, 0)),
         }
-        for e in entities
-        if e.entity_type == "Company"
+        for e in searchable.values()
     ]
     companies = sorted(
         companies_raw,
@@ -245,10 +254,11 @@ def api_overview() -> dict[str, Any]:
         "default_as_of_date": default_as_of,
         "doctor": run_doctor(s),
         "counts": {
-            "companies": len(companies),
+            "companies": sum(e.entity_type == "Company" for e in searchable.values()),
             "unlisted_entities": unlisted_count,
             "holdings": len(holdings),
             "contracts": len(contracts),
+            "supply_contracts": len({c.contract_key for c in supply_contracts}),
             "persons": len(persons),
             "tenures": len(tenures),
             "events": len(events),
@@ -291,7 +301,10 @@ def api_graph(
     entities, persons, holdings, tenures, events, _, _ = repo.load_gold()
     contracts = repo.load_contracts()
     graph = InMemoryGraphStore()
-    graph.sync_all(entities, persons, holdings, tenures, events, contracts=contracts)
+    graph.sync_all(
+        entities, persons, holdings, tenures, events, contracts=contracts,
+        supply_contracts=repo.load_supply_contracts(),
+    )
 
     if entity_id not in graph.entities:
         raise HTTPException(status_code=404, detail=f"엔티티를 찾을 수 없습니다: {entity_id}")
@@ -542,6 +555,31 @@ def api_graph(
                 }
             )
 
+    supply_matches = graph.query_supply_contracts(entity_id, as_of)
+    supply_limit = 8 if view_mode == "core" else 16
+    supply_matches.sort(key=lambda contract: (contract.disclosed_from, contract.rcept_no), reverse=True)
+    for contract in supply_matches[:supply_limit]:
+        supplier_id = contract.supplier.entity_id
+        buyer_id = contract.buyer.entity_id
+        if supplier_id == entity_id:
+            _add_node(buyer_id, 2, "구매사")
+        else:
+            _add_node(supplier_id, 0, "공급사")
+        amount = f"{contract.amount_krw / 100_000_000:,.1f}억" if contract.amount_krw is not None else ""
+        edges.append({
+            "id": f"SUPPLY-{contract.rcept_no}",
+            "source": supplier_id,
+            "target": buyer_id,
+            "label": f"공급계약 {amount}".strip(),
+            "kind": "SUPPLY",
+            "rcept_no": contract.rcept_no,
+            "valid_from": contract.valid_from.isoformat(),
+            "valid_to": contract.valid_to.isoformat() if contract.valid_to else None,
+            "disclosed_from": contract.disclosed_from.isoformat(),
+            "item": contract.item,
+            "match_stage": contract.match_stage,
+        })
+
     # 동일 업종(induty_code 앞 2자리) 상장사 비교 목록
     same_industry_peers: list[dict[str, Any]] = []
     if focus_ent.induty_code:
@@ -579,6 +617,7 @@ def api_graph(
         "view_mode": view_mode,
         "total_raw_connections": total_direct_raw,
         "active_credit_contracts": len(top_contracts),
+        "active_supply_contracts": len(supply_matches),
         "displayed_nodes": len(nodes_map),
         "nodes": list(nodes_map.values()),
         "edges": edges,

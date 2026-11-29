@@ -183,6 +183,8 @@ def main() -> None:
     p_rp.add_argument("--max-events", type=int, default=5)
     p_ec = sub.add_parser("enrich-contracts", help="Bronze 채무보증·금전대여 원문 XML + 기업개황(업종) 온톨로지 확장")
     p_ec.add_argument("--max-docs", type=int, default=400)
+    p_supply = sub.add_parser("enrich-supply", help="공시 원문에서 공급자·구매자가 확인된 공급계약 적재")
+    p_supply.add_argument("--cached-only", action="store_true", help="저장된 XML만 사용")
     sub.add_parser("sync-db", help="저장된 data/state 실데이터를 PostgreSQL·Neo4j에 일괄 동기화")
 
     args = parser.parse_args()
@@ -232,6 +234,12 @@ def main() -> None:
         print("=== DB SYNC DONE ===")
         for k, v in res.items():
             print(f"  - {k}: {v}")
+    elif args.command == "enrich-supply":
+        from src.lake.supply_contracts import run_supply_enrichment
+
+        results = run_supply_enrichment(load_settings(persist_salt=False), cached_only=args.cached_only)
+        for name, count in results.items():
+            print(f"{name}: {count}")
     elif args.command == "eval-all":
         from eval.run_all_evals import run_all_and_write_report
 

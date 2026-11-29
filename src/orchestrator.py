@@ -638,9 +638,10 @@ def sync_state_to_databases(settings: Settings, data_dir: Path | None = None) ->
 
     neo_ok = False
     contracts = local_repo.load_contracts()
+    supply_contracts = local_repo.load_supply_contracts()
     if _tcp_open("127.0.0.1", 7687):
         neo = Neo4jGraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
-        neo.sync_all(entities, persons, holdings, tenures, events, contracts=contracts)
+        neo.sync_all(entities, persons, holdings, tenures, events, contracts=contracts, supply_contracts=supply_contracts)
         neo.close()
         neo_ok = True
 
@@ -650,6 +651,7 @@ def sync_state_to_databases(settings: Settings, data_dir: Path | None = None) ->
         "entities": len(entities),
         "holdings": len(holdings),
         "contracts": len(contracts),
+        "supply_contracts": len(supply_contracts),
         "events": len(events),
         "backtest_rows": len(bt_rows),
     }

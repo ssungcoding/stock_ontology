@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import pandas as pd
@@ -15,6 +16,7 @@ from ontology.validator import (
     EquityHoldingNode,
     ExecutiveTenureEdge,
     PersonNode,
+    SupplyContractNode,
 )
 from src.backtest.engine import EventBacktestRow, RuleGateSummary, evaluate_go_nogo
 from src.config import PROJECT_ROOT, Settings
@@ -407,6 +409,16 @@ class LocalFileRepository:
 
     def load_contracts(self) -> list[CreditContractNode]:
         return [CreditContractNode(**r) for r in self._read_json("gold_contracts.json", [])]
+
+    def save_supply_contracts(self, contracts: list[SupplyContractNode]) -> None:
+        payload = [contract.model_dump(mode="json") for contract in contracts]
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.state_dir, delete=False) as out:
+            staged = Path(out.name)
+            json.dump(payload, out, ensure_ascii=False, indent=2)
+        staged.replace(self.state_dir / "gold_supply_contracts.json")
+
+    def load_supply_contracts(self) -> list[SupplyContractNode]:
+        return [SupplyContractNode(**r) for r in self._read_json("gold_supply_contracts.json", [])]
 
     def save_backtest(self, rows: list[EventBacktestRow], summaries: list[RuleGateSummary]) -> None:
         self._write_json("backtest_rows.json", [asdict(r) for r in rows])

@@ -6,10 +6,10 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from html import unescape
-from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pandas as pd
 from pydantic import BaseModel
 
@@ -24,8 +24,9 @@ SupplyChange = Literal["NEW", "AMEND", "END"]
 SUPPLY_TITLE = re.compile(r"단일판매[ㆍ·・/및]?공급계약(체결|해지|철회|취소)")
 UNKNOWN_BUYER = re.compile(
     r"비공개|미공개|미기재|미정|공시유보|영업비밀|영업기밀|익명|기밀|"
-    r"^(?:[a-zA-Z]|[xXoO○◯＊*가-힣])사$|[○◯＊*]|^(?:[xXoO]{2,}|[xXoO]{2,}사)$|"
-    r"(?:고객사|업체|제조사|발사업체|발주처|거래처|고객|기업|회사|협력사|법인|사)$"
+    r"^(?:[a-zA-Z]|[○◯＊*가-힣])사$|[○◯＊*]|^(?:[xo]{2,}|[xo]{2,}사)$|"
+    r"(?:^|\s|국내|해외)[a-z]\s*사\b|\b(?:confidential|undisclosed|unnamed|unknown)\b",
+    re.I,
 )
 LEGAL_NAME = re.compile(
     r"주식회사|㈜|\(주\)|유한회사|유한공사|유한책임회사|"
@@ -68,21 +69,24 @@ class SupplyParties:
                 entity_type="Company", stock_code=row.get("stock_code") or None,
             )
             self.by_id[company.entity_id] = company
-            self.ids_by_name[self.normalize(company.entity_name)].add(company.entity_id)
+            name = self.normalize(company.entity_name)
+            if name:
+                self.ids_by_name[name].add(company.entity_id)
 
     def normalize(self, name: str) -> str:
         return normalize_corp_name(name, self.linker.strip_tokens)
 
     def identify(self, name: str, *, allow_disclosed_name: bool = False):
         norm = self.normalize(name)
-        if not norm or UNKNOWN_BUYER.search(name):
+        if not norm or UNKNOWN_BUYER.search(name) or UNKNOWN_BUYER.search(norm):
             return None, None
 
         aliased = self.linker.aliases.get(norm)
-        ids = self.ids_by_name.get(norm) or self.ids_by_name.get(aliased or "", set())
+        direct = self.ids_by_name.get(norm)
+        ids = direct or (self.ids_by_name.get(aliased) if aliased else None) or set()
         if len(ids) == 1:
             entity = self.by_id[next(iter(ids))]
-            stage = "CROSS_ALIAS" if norm not in self.ids_by_name else "EXACT" if name == entity.entity_name else "NORMALIZED"
+            stage = "CROSS_ALIAS" if not direct else "EXACT" if name == entity.entity_name else "NORMALIZED"
             return entity, stage
 
         # A spelled-out registered name in the filing can be its own entity when DART lacks a code.
@@ -110,6 +114,10 @@ def parse_supply_filing(xml: str, row: dict, parties: SupplyParties) -> SupplyFi
     title = str(row["report_nm"])
     change = classify_supply_title(title)
     if not change or not re.fullmatch(r"\d{14}", receipt):
+        return None
+    try:
+        disclosed_on = date.fromisoformat(receipt[:8])
+    except ValueError:
         return None
 
     tables = _extract_table_rows(xml)
@@ -161,7 +169,10 @@ def parse_supply_filing(xml: str, row: dict, parties: SupplyParties) -> SupplyFi
         text = _clean_text(caption)
         if not classify_supply_title(text):
             continue
-        params = {key.lower(): values for key, values in parse_qs(urlsplit(unescape(href)).query).items()}
+        try:
+            params = {key.lower(): values for key, values in parse_qs(urlsplit(unescape(href)).query).items()}
+        except ValueError:
+            continue
         refs = params.get("rcpno") or params.get("acptno") or []
         references.extend(ref for ref in refs if re.fullmatch(r"\d{14}", ref))
         day = _parse_date_any(text)
@@ -170,7 +181,7 @@ def parse_supply_filing(xml: str, row: dict, parties: SupplyParties) -> SupplyFi
 
     return SupplyFiling(
         rcept_no=receipt, filed_entity_id=filed_id, supplier=supplier, buyer=buyer, buyer_name=buyer_name,
-        match_stage=stage, change=change, disclosed_on=date.fromisoformat(receipt[:8]),
+        match_stage=stage, change=change, disclosed_on=disclosed_on,
         item=read("체결계약명", "해지계약명", "판매ㆍ공급계약내용", "판매·공급계약내용", "판매공급계약내용"),
         amount_krw=_parse_int_amount(read("계약금액총액(원)", "계약금액(원)", "확정계약금액(원)", "확정계약금액")),
         signed_on=_parse_date_any(read("계약(수주)일자", "계약체결일", "계약일자")),
@@ -212,9 +223,11 @@ def _matches_change(filing: SupplyFiling, candidates: dict[str, list[SupplyFilin
             by_disclosure = {
                 key for key, history in candidates.items()
                 if any(
-                    (filing.signed_on and previous.signed_on == filing.signed_on)
-                    or (filing.starts_on and previous.starts_on == filing.starts_on and filing.item
-                        and previous.item == filing.item)
+                    filing.item and previous.item == filing.item and (
+                        (filing.signed_on and previous.signed_on == filing.signed_on)
+                        or (filing.starts_on and previous.starts_on == filing.starts_on)
+                        or (filing.original_on and previous.original_on == filing.original_on)
+                    )
                     for previous in history
                 )
             }
@@ -315,7 +328,7 @@ def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> d
             if path.exists():
                 return path.read_text(encoding="utf-8")
             return client.fetch_document_xml(receipt, cache) if client else ""
-        except (OSError, ValueError, RuntimeError):
+        except (httpx.HTTPError, OSError, ValueError, RuntimeError):
             return ""
 
     silver = settings.data_dir / "silver" / "supply_filings.json"

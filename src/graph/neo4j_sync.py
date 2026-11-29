@@ -12,6 +12,7 @@ from ontology.validator import (
     EquityHoldingNode,
     ExecutiveTenureEdge,
     PersonNode,
+    SupplyContractNode,
     generate_cypher_constraints,
 )
 
@@ -72,6 +73,7 @@ class InMemoryGraphStore:
         self.exec_tenures: list[ExecutiveTenureEdge] = []
         self.events: dict[str, DisclosureEventNode] = {}
         self.contracts: dict[str, CreditContractNode] = {}
+        self.supply_contracts: list[SupplyContractNode] = []
 
     def sync_all(
         self,
@@ -81,6 +83,7 @@ class InMemoryGraphStore:
         exec_tenures: list[ExecutiveTenureEdge],
         events: list[DisclosureEventNode],
         contracts: list[CreditContractNode] | None = None,
+        supply_contracts: list[SupplyContractNode] | None = None,
     ) -> None:
         for e in entities:
             self.entities[e.entity_id] = e
@@ -94,6 +97,17 @@ class InMemoryGraphStore:
         if contracts is not None:
             for c in contracts:
                 self.contracts[c.contract_id] = c
+        if supply_contracts is not None:
+            self.supply_contracts = supply_contracts
+            for contract in supply_contracts:
+                self.entities.setdefault(contract.supplier.entity_id, contract.supplier)
+                self.entities.setdefault(contract.buyer.entity_id, contract.buyer)
+
+    def query_supply_contracts(self, entity_id: str, as_of: date) -> list[SupplyContractNode]:
+        return [
+            contract for contract in self.supply_contracts
+            if entity_id in (contract.supplier.entity_id, contract.buyer.entity_id) and contract.active_on(as_of)
+        ]
 
     def query_multihop_exposure(
         self,
@@ -288,10 +302,15 @@ class Neo4jGraphStore:
         exec_tenures: list[ExecutiveTenureEdge],
         events: list[DisclosureEventNode],
         contracts: list[CreditContractNode] | None = None,
+        supply_contracts: list[SupplyContractNode] | None = None,
     ) -> None:
         self.ensure_constraints()
+        entity_map = {entity.entity_id: entity for entity in entities}
+        for contract in supply_contracts or []:
+            entity_map.setdefault(contract.supplier.entity_id, contract.supplier)
+            entity_map.setdefault(contract.buyer.entity_id, contract.buyer)
         with self._driver.session() as session:
-            for e in entities:
+            for e in entity_map.values():
                 session.run(
                     f"MERGE (n:{e.entity_type} {{entity_id: $entity_id}}) "
                     "SET n.entity_name = $entity_name, n.stock_code = $stock_code, "
@@ -375,6 +394,23 @@ class Neo4jGraphStore:
                         "disclosed_from": c.disclosed_from.isoformat(),
                         "disclosed_to": c.disclosed_to.isoformat() if c.disclosed_to else None,
                     },
+                )
+
+            for contract in supply_contracts or []:
+                props = contract.model_dump(mode="json", exclude={"supplier", "buyer"})
+                session.run(
+                    "MATCH (supplier {entity_id: $supplier_id}), (buyer {entity_id: $buyer_id}) "
+                    "MERGE (c:SupplyContract {rcept_no: $rcept_no}) "
+                    "SET c = $properties, c.valid_from = date($valid_from), "
+                    "c.valid_to = CASE WHEN $valid_to IS NULL THEN NULL ELSE date($valid_to) END, "
+                    "c.disclosed_from = date($disclosed_from), "
+                    "c.disclosed_to = CASE WHEN $disclosed_to IS NULL THEN NULL ELSE date($disclosed_to) END "
+                    "MERGE (supplier)-[:SUPPLIER_OF]->(c) "
+                    "MERGE (c)-[:SUPPLIED_TO]->(buyer)",
+                    supplier_id=contract.supplier.entity_id,
+                    buyer_id=contract.buyer.entity_id,
+                    properties=props,
+                    **props,
                 )
 
     def run_readonly_cypher(self, cypher: str, params: dict[str, Any]) -> list[dict[str, Any]]:
