@@ -1,0 +1,34 @@
+# =====================================================================
+# 워크포워드 가상투자 시뮬레이션 설정 파일 (config/simulation.yaml)
+# 기간 · 리밸런싱 빈도(월 1/2/3회) · 대상 유니버스 · 재무제표 포함 여부를 여기서 자유롭게 조정하세요.
+# 실행: ./deploy/run_kospi50_sim.sh   (또는 python -m src.cli simulate-config --config config/simulation.yaml)
+# =====================================================================
+
+# 1. 투자 대상 유니버스 파일 (오늘: 코스피 50 보통주 / 추후 universe_kospi100.yaml로 교체 가능)
+universe_file: "config/universe_kospi50.yaml"
+
+# 2. 시뮬레이션 기간 (최초 결정일 ~ 최종 정산일)
+#    - 최초 결정일(start_date): 보유 주식 없으므로 매수만 진행 (매도 불가)
+#    - 최종 정산일(end_date): 추가 매매 없이 직후 첫 거래일 종가로 최종 자산 정산
+start_date: "2025-11-01"
+end_date: "2026-11-01"
+
+# 3. 월 리밸런싱 날짜 (현금 통제 없음 · 0~100% 완전 자율 BUY/SELL/HOLD)
+#    - 월 1회 예시: [1]            (12개월 × 2전략 = GPT 호출 24회)
+#    - 월 2회 예시: [1, 15]        (24회 × 2전략  = GPT 호출 48회)
+#    - 월 3회 예시: [1, 11, 21]    (36회 × 2전략  = GPT 호출 72회)
+rebalance_days: [1, 11, 21]
+
+# 4. 자본 · 리스크 · 비용 규칙
+initial_cash_krw: 10000000    # 초기 자본 1,000만 원
+position_cap_pct: 30.0        # 단일 종목 최대 비중 30% 상한
+fee_per_side_pct: 0.25        # 매수 0.25% / 매도 0.25% (왕복 0.50%)
+cash_mode: "free"             # 현금 비중 완전 자율 (유지 의무 없음)
+
+# 5. 데이터 입력 옵션 (모두 기준일 as_of = 결정일 전날 이전 공개분만 반영)
+include_financials: true      # OpenDART 제출일 기준 분기·연간 재무제표 포함
+
+# 6. 결과 저장 파일명 접두사
+#    - 리포트: reports/<output_prefix>.md
+#    - 상세 JSON 로그: data/state/<output_prefix>.json
+output_prefix: "kospi50_202511_202611"

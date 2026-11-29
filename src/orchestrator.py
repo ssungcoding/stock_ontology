@@ -171,11 +171,16 @@ def run_backfill(
     end_year: int = 2026,
     data_dir: Path | None = None,
     reports_dir: Path | None = None,
+    universe_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run Bronze -> Silver -> Gold -> Graph -> 5Y Backtest -> Go/No-Go report."""
     base_data = data_dir or settings.data_dir
     base_reports = reports_dir or (PROJECT_ROOT / "reports")
     cfg = _load_universe_config()
+    if universe_path is not None:
+        custom_uni = yaml.safe_load(universe_path.read_text(encoding="utf-8")) or {}
+        if custom_uni.get("watch_universe"):
+            cfg = {**cfg, "watch_universe": custom_uni["watch_universe"]}
     trading_cfg = cfg["trading"]
 
     resolved_mode = mode

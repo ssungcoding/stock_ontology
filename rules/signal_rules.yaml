@@ -1,3 +1,4 @@
+round_trip_cost_pct: 0.50
 rules:
   - rule_id: "R_SHORT_AFFILIATE_DISTRESSED"
     name: "계열사·모회사·임원공유 기업 회생·감사의견 비적정"

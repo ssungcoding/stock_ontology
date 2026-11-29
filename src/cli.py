@@ -165,6 +165,7 @@ def main() -> None:
     p_bf.add_argument("--mode", choices=["auto", "live", "fixture"], default="auto")
     p_bf.add_argument("--start-year", type=int, default=2021)
     p_bf.add_argument("--end-year", type=int, default=2025)
+    p_bf.add_argument("--universe", default="", help="커스텀 유니버스 YAML 경로 (예: config/universe_kospi50.yaml)")
 
     p_db = sub.add_parser("daily-batch", help="평일 장 마감 후 1회 가상투자·신호 배치")
     p_db.add_argument("--date", default=date.today().isoformat())
@@ -187,6 +188,17 @@ def main() -> None:
     p_supply.add_argument("--cached-only", action="store_true", help="저장된 XML만 사용")
     p_collateral = sub.add_parser("enrich-collateral", help="공시에서 담보 제공자·채무자가 확인된 담보 계약 적재")
     p_collateral.add_argument("--cached-only", action="store_true", help="저장된 XML만 사용")
+    p_fin = sub.add_parser("enrich-financials", help="OpenDART 분기·연간 재무제표(제출일 기준) 수집·적재")
+    p_fin.add_argument("--start-year", type=int, default=2021)
+    p_fin.add_argument("--end-year", type=int, default=2026)
+    p_fin.add_argument("--universe", default="", help="대상 유니버스 YAML 경로 (비우면 전체 시세 보유 종목)")
+    p_monthly = sub.add_parser("simulate-monthly", help="2026년 월별 워크포워드 가상투자와 대조군 비교")
+    p_monthly.add_argument("--mock", action="store_true", help="API 없이 체결 및 리포트 테스트")
+    p_monthly.add_argument("--cash-matched", action="store_true", help="현금 20% 통제, 1일·15일 종목 선택 비교")
+    p_monthly.add_argument("--schedule", choices=["monthly", "tri-monthly"], default="monthly", help="월 1회(1일) 또는 월 3회(1·11·21일) 자유 운용")
+    p_cfg = sub.add_parser("simulate-config", help="YAML 설정 파일 기반 기간·빈도·유니버스 자유 시뮬레이션")
+    p_cfg.add_argument("--config", default="config/simulation.yaml", help="시뮬레이션 설정 YAML 경로")
+    p_cfg.add_argument("--mock", action="store_true", help="API 없이 체결·누수·리포트 사전 검증")
     sub.add_parser("sync-db", help="저장된 data/state 실데이터를 PostgreSQL·Neo4j에 일괄 동기화")
 
     args = parser.parse_args()
@@ -197,8 +209,11 @@ def main() -> None:
     elif args.command == "demo-e2e":
         cmd_demo_e2e()
     elif args.command == "backfill":
+        from pathlib import Path
+
         s = load_settings(persist_salt=False)
-        res = run_backfill(s, mode=args.mode, start_year=args.start_year, end_year=args.end_year)
+        uni_p = Path(args.universe) if args.universe else None
+        res = run_backfill(s, mode=args.mode, start_year=args.start_year, end_year=args.end_year, universe_path=uni_p)
         print("=== BACKFILL DONE ===")
         for k, v in res.items():
             print(f"  - {k}: {v}")
@@ -248,6 +263,46 @@ def main() -> None:
         results = run_collateral_enrichment(load_settings(persist_salt=False), cached_only=args.cached_only)
         for name, count in results.items():
             print(f"{name}: {count}")
+    elif args.command == "enrich-financials":
+        from pathlib import Path
+        import yaml
+        from src.lake.financials import run_financials_enrichment
+
+        s = load_settings(persist_salt=False)
+        uni_ids = None
+        if args.universe:
+            ucfg = yaml.safe_load(Path(args.universe).read_text(encoding="utf-8")) or {}
+            uni_ids = [str(item["corp_code"]) for item in ucfg.get("watch_universe", []) if item.get("corp_code")]
+        res = run_financials_enrichment(s, start_year=args.start_year, end_year=args.end_year, universe_ids=uni_ids)
+        print("=== FINANCIALS ENRICHMENT DONE ===")
+        for k, v in res.items():
+            print(f"  - {k}: {v}")
+    elif args.command == "simulate-config":
+        from pathlib import Path
+        from src.backtest.monthly_sim import ARMS, run_config_simulation
+
+        settings = load_settings(persist_salt=False)
+        result = run_config_simulation(settings, Path(args.config), mock=args.mock)
+        u_cnt = result["universe_count"]
+        labels = {**ARMS, "equal_weight": f"{u_cnt}종목 균등 보유"}
+        for arm, row in result["comparison"].items():
+            print(f"{labels[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
+        print(f"리포트: {result['report']}")
+        print(f"상세 로그: {result['detail']}")
+    elif args.command == "simulate-monthly":
+        from src.backtest.monthly_sim import ARMS, run_monthly_simulation
+
+        settings = load_settings(persist_salt=False)
+        if args.cash_matched:
+            from src.backtest.cash_matched_sim import run_cash_matched_simulation
+
+            result = run_cash_matched_simulation(settings, mock=args.mock)
+        else:
+            result = run_monthly_simulation(settings, mock=args.mock, schedule=args.schedule)
+        for arm, row in result["comparison"].items():
+            print(f"{ARMS[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
+        print(f"리포트: {result['report']}")
+        print(f"상세 로그: {result['detail']}")
     elif args.command == "eval-all":
         from eval.run_all_evals import run_all_and_write_report
 
