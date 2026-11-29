@@ -70,11 +70,11 @@ class DisclosureEventNode(BaseModel):
 
 
 class CreditContractNode(BaseModel):
-    """채무보증(DEBT_GUARANTEE) 및 금전대여(MONEY_LOAN) 이중시점(유효기간 + 공시공개일) 계약 노드."""
+    """거래 당사자, 공시 공개일, 유효기간을 가진 신용 관련 계약."""
 
     contract_id: str = Field(min_length=1)
     contract_key: str = Field(min_length=1)
-    contract_type: Literal["DEBT_GUARANTEE", "MONEY_LOAN"]
+    contract_type: Literal["DEBT_GUARANTEE", "MONEY_LOAN", "COLLATERAL"]
     provider_entity_id: str = Field(min_length=1)  # 보증인 또는 대여자
     provider_raw_name: str = ""
     counterparty_entity_id: str = Field(min_length=1)  # 채무자 또는 차입자
@@ -90,7 +90,7 @@ class CreditContractNode(BaseModel):
     filing_corp_id: str = Field(min_length=1)  # 실제 공시 제출 법인(자회사 주요경영사항 감사)
     is_amendment: bool = False
     amended_orig_date: date | None = None
-    match_stage: Literal["EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK"]
+    match_stage: Literal["EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK", "DISCLOSED_NAME"]
     parse_status: Literal["OK", "NEEDS_REVIEW"] = "OK"
 
     @model_validator(mode="after")
@@ -100,6 +100,16 @@ class CreditContractNode(BaseModel):
         if self.disclosed_to is not None and self.disclosed_to < self.disclosed_from:
             raise ValueError(f"disclosed_to({self.disclosed_to}) < disclosed_from({self.disclosed_from})")
         return self
+
+
+class CollateralContractNode(CreditContractNode):
+    provider: EntityNode
+    debtor: EntityNode
+    amount_label: Literal["담보설정금액", "담보금액"]
+    collateral_limit_krw: int | None = Field(default=None, ge=0)
+    asset: str = ""
+    starts_on: date | None = None
+    period_text: str = ""
 
 
 class SupplyContractNode(BaseModel):

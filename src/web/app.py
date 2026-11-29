@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from dataclasses import asdict
 from datetime import date
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -180,6 +181,7 @@ def api_overview() -> dict[str, Any]:
     entities, persons, holdings, tenures, events, gold_prices, _ = repo.load_gold()
     contracts = repo.load_contracts()
     supply_contracts = repo.load_supply_contracts()
+    collateral_contracts = repo.load_collateral_contracts()
     alerts, pending, decisions, positions, snapshots = repo.load_ops_bundle()
     go_nogo = repo._read_json("go_nogo_rules.json", [])
     poc_path = s.data_dir / "semantic" / "v_credit_contract_poc.json"
@@ -196,14 +198,17 @@ def api_overview() -> dict[str, Any]:
     for c in contracts:
         deg[c.provider_entity_id] += 1
         deg[c.counterparty_entity_id] += 1
-    supply_entities = {}
-    for c in supply_contracts:
-        for entity in (c.supplier, c.buyer):
-            supply_entities[entity.entity_id] = entity
+    document_entities = {}
+    for parties in chain(
+        ((c.supplier, c.buyer) for c in supply_contracts),
+        ((c.provider, c.debtor) for c in collateral_contracts),
+    ):
+        for entity in parties:
+            document_entities[entity.entity_id] = entity
             deg[entity.entity_id] += 1
     searchable = {
-        **supply_entities,
-        **{entity.entity_id: entity for entity in entities if entity.entity_type == "Company" or entity.entity_id in supply_entities},
+        **document_entities,
+        **{entity.entity_id: entity for entity in entities if entity.entity_type == "Company" or entity.entity_id in document_entities},
     }
 
     companies_raw = [
@@ -259,6 +264,7 @@ def api_overview() -> dict[str, Any]:
             "holdings": len(holdings),
             "contracts": len(contracts),
             "supply_contracts": len({c.contract_key for c in supply_contracts}),
+            "collateral_contracts": len({c.contract_key for c in collateral_contracts}),
             "persons": len(persons),
             "tenures": len(tenures),
             "events": len(events),
@@ -304,6 +310,7 @@ def api_graph(
     graph.sync_all(
         entities, persons, holdings, tenures, events, contracts=contracts,
         supply_contracts=repo.load_supply_contracts(),
+        collateral_contracts=repo.load_collateral_contracts(),
     )
 
     if entity_id not in graph.entities:
@@ -556,9 +563,9 @@ def api_graph(
             )
 
     supply_matches = graph.query_supply_contracts(entity_id, as_of)
-    supply_limit = 8 if view_mode == "core" else 16
+    document_limit = 8 if view_mode == "core" else 16
     supply_matches.sort(key=lambda contract: (contract.disclosed_from, contract.rcept_no), reverse=True)
-    for contract in supply_matches[:supply_limit]:
+    for contract in supply_matches[:document_limit]:
         supplier_id = contract.supplier.entity_id
         buyer_id = contract.buyer.entity_id
         if supplier_id == entity_id:
@@ -577,6 +584,36 @@ def api_graph(
             "valid_to": contract.valid_to.isoformat() if contract.valid_to else None,
             "disclosed_from": contract.disclosed_from.isoformat(),
             "item": contract.item,
+            "match_stage": contract.match_stage,
+        })
+
+    collateral_matches = graph.query_collateral_contracts(entity_id, as_of)
+    collateral_matches.sort(key=lambda contract: (contract.disclosed_from, contract.rcept_no), reverse=True)
+    for contract in collateral_matches[:document_limit]:
+        provider_id = contract.provider_entity_id
+        debtor_id = contract.counterparty_entity_id
+        if provider_id == entity_id:
+            _add_node(debtor_id, 2, "채무자")
+        else:
+            _add_node(provider_id, 0, "담보 제공자")
+        shown_amount = contract.amount_krw if contract.amount_krw is not None else contract.collateral_limit_krw
+        amount = f"{shown_amount / 100_000_000:,.1f}억" if shown_amount is not None else ""
+        edges.append({
+            "id": contract.contract_id,
+            "source": provider_id,
+            "target": debtor_id,
+            "label": f"담보제공 {amount}".strip(),
+            "kind": "COLLATERAL",
+            "rcept_no": contract.rcept_no,
+            "amount_label": contract.amount_label,
+            "amount_krw": contract.amount_krw,
+            "collateral_limit_krw": contract.collateral_limit_krw,
+            "valid_from": contract.starts_on.isoformat() if contract.starts_on else None,
+            "valid_to": contract.valid_to.isoformat() if contract.valid_to else None,
+            "period_text": contract.period_text,
+            "disclosed_from": contract.disclosed_from.isoformat(),
+            "asset": contract.asset,
+            "creditor_name": contract.creditor_name,
             "match_stage": contract.match_stage,
         })
 
@@ -618,6 +655,7 @@ def api_graph(
         "total_raw_connections": total_direct_raw,
         "active_credit_contracts": len(top_contracts),
         "active_supply_contracts": len(supply_matches),
+        "active_collateral_contracts": len(collateral_matches),
         "displayed_nodes": len(nodes_map),
         "nodes": list(nodes_map.values()),
         "edges": edges,

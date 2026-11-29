@@ -32,6 +32,10 @@ python3 -m src.cli eval-all
 
 `python3 -m src.cli enrich-supply`로 Bronze의 단일판매·공급계약 후보에서 원문을 수집합니다. 저장된 원문만 다시 처리할 때는 `--cached-only`를 붙입니다. 웹 대시보드의 **기업 관계 → 공급망**에서 계약명·기간·DART 원문을 확인할 수 있습니다. 관계는 공급자에서 구매자로 표시됩니다.
 
+### 담보제공 관계
+
+`python3 -m src.cli enrich-collateral`로 타인 및 특수관계인 담보제공 공시 원문을 수집합니다. 저장된 원문만 처리할 때는 `--cached-only`를 붙입니다. **기업 관계 → 담보제공**에서 담보 제공자에서 채무자로 이어지는 관계와 공시 금액·기간·원문을 확인할 수 있습니다.
+
 ## 2. 핵심 구현 요약
 - **정형 수집 & Data Lake** (`src/ingestion/`, `src/lake/`): OpenDART 정형 API(`corpCode`, `list`, `hyslrSttus`, `otrCprInvstmntSttus`, `exctvSttus`, `majorstock`, `elestock`)와 금융위 시세(`getStockPriceInfo`, `getStockMarketIndex`)를 Bronze Parquet에 멱등 저장합니다.
 - **개체 연결 & 비식별화** (`src/lake/entity_linking.py`): 4단계 법인 ER(`EXACT → NORMALIZED → CROSS_ALIAS → MANUAL_REVIEW`) 후 미매칭 비상장 SPC/투자조합은 `UnlistedEntity` 노드로 보존해 2~3홉 우회 지배경로 단절을 막습니다. 임원은 `HMAC-SHA256` 해시 키(`person_key`)만 남기고 생년월 평문은 즉시 폐기합니다.

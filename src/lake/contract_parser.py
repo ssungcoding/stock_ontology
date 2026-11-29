@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import re
 from datetime import date, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from ontology.validator import CreditContractNode, EntityNode
 from src.lake.entity_linking import EntityLinker, EntityMatchResult, normalize_corp_name
@@ -355,9 +355,12 @@ def _norm_creditor(name: str | None) -> str:
     return normalize_corp_name(name or "")
 
 
+CreditContractT = TypeVar("CreditContractT", bound=CreditContractNode)
+
+
 def apply_bitemporal_contract_revisions(
-    contracts: list[CreditContractNode],
-) -> list[CreditContractNode]:
+    contracts: list[CreditContractT],
+) -> list[CreditContractT]:
     """Group original + amendment filings into one contract history and close superseded disclosed_to."""
     if not contracts:
         return []
@@ -365,14 +368,14 @@ def apply_bitemporal_contract_revisions(
     # 1) (contract_type, provider, counterparty) 안에서 정정공시만 원공시 contract_key에 연결
     #    원공시(is_amendment=False)는 각자 rcept_no 기반 고유 contract_key를 유지해 같은 날 별도 계약 병합 방지
     ordered = sorted(contracts, key=lambda c: (c.disclosed_from, c.rcept_no))
-    pair_history: dict[tuple[str, str, str], list[CreditContractNode]] = {}
-    unified: list[CreditContractNode] = []
+    pair_history: dict[tuple[str, str, str], list[CreditContractT]] = {}
+    unified: list[CreditContractT] = []
 
     for c in ordered:
         pair = (c.contract_type, c.provider_entity_id, c.counterparty_entity_id)
         prev_list = pair_history.get(pair, [])
         if c.is_amendment:
-            cands: list[CreditContractNode] = []
+            cands: list[CreditContractT] = []
             if c.amended_orig_date is not None:
                 cands = [p for p in prev_list if p.disclosed_from == c.amended_orig_date]
             if not cands:
@@ -413,14 +416,14 @@ def apply_bitemporal_contract_revisions(
         unified.append(updated)
 
     # 2) 같은 contract_key 버전들을 공개일 순으로 정렬해 정정 시 이전 버전의 disclosed_to를 닫음
-    by_key: dict[str, list[CreditContractNode]] = {}
+    by_key: dict[str, list[CreditContractT]] = {}
     for c in unified:
         by_key.setdefault(c.contract_key, []).append(c)
 
-    result: list[CreditContractNode] = []
+    result: list[CreditContractT] = []
     for group in by_key.values():
         # 같은 계약(contract_key)에 같은 날 정정이 바로 나온 경우 더 늦은 rcept_no 1건만 당일 유효 버전으로 보존
-        by_disc_day: dict[date, CreditContractNode] = {}
+        by_disc_day: dict[date, CreditContractT] = {}
         for item in sorted(group, key=lambda x: (x.disclosed_from, x.rcept_no)):
             by_disc_day[item.disclosed_from] = item
         deduped = sorted(by_disc_day.values(), key=lambda x: (x.disclosed_from, x.rcept_no))

@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 
 from ontology.validator import (
+    CollateralContractNode,
     CreditContractNode,
     DisclosureEventNode,
     EntityNode,
@@ -410,15 +411,23 @@ class LocalFileRepository:
     def load_contracts(self) -> list[CreditContractNode]:
         return [CreditContractNode(**r) for r in self._read_json("gold_contracts.json", [])]
 
-    def save_supply_contracts(self, contracts: list[SupplyContractNode]) -> None:
-        payload = [contract.model_dump(mode="json") for contract in contracts]
+    def _write_contract_snapshot(self, name: str, payload: list[dict[str, Any]]) -> None:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.state_dir, delete=False) as out:
             staged = Path(out.name)
             json.dump(payload, out, ensure_ascii=False, indent=2)
-        staged.replace(self.state_dir / "gold_supply_contracts.json")
+        staged.replace(self.state_dir / name)
+
+    def save_supply_contracts(self, contracts: list[SupplyContractNode]) -> None:
+        self._write_contract_snapshot("gold_supply_contracts.json", [c.model_dump(mode="json") for c in contracts])
 
     def load_supply_contracts(self) -> list[SupplyContractNode]:
         return [SupplyContractNode(**r) for r in self._read_json("gold_supply_contracts.json", [])]
+
+    def save_collateral_contracts(self, contracts: list[CollateralContractNode]) -> None:
+        self._write_contract_snapshot("gold_collateral_contracts.json", [c.model_dump(mode="json") for c in contracts])
+
+    def load_collateral_contracts(self) -> list[CollateralContractNode]:
+        return [CollateralContractNode(**r) for r in self._read_json("gold_collateral_contracts.json", [])]
 
     def save_backtest(self, rows: list[EventBacktestRow], summaries: list[RuleGateSummary]) -> None:
         self._write_json("backtest_rows.json", [asdict(r) for r in rows])

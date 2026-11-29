@@ -298,6 +298,7 @@
               <button type="button" class="legend-btn" data-edge-filter="DEBT_GUARANTEE" aria-pressed="false"><i class="swatch" style="--swatch:#b93750"></i>채무보증 <span class="cnt"></span></button>
               <button type="button" class="legend-btn" data-edge-filter="MONEY_LOAN" aria-pressed="false"><i class="swatch" style="--swatch:#b45e24"></i>금전대여 <span class="cnt"></span></button>
               <button type="button" class="legend-btn" data-edge-filter="SUPPLY" aria-pressed="false"><i class="swatch" style="--swatch:#087b82"></i>공급망 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="COLLATERAL" aria-pressed="false"><i class="swatch" style="--swatch:#258142"></i>담보제공 <span class="cnt"></span></button>
             </div>
             <div class="svg-wrap">
               <svg id="graphSvg" class="graph-svg" viewBox="0 0 1040 520" role="group" aria-label="기업 관계 그래프"></svg>
@@ -411,6 +412,7 @@ const EDGE_STYLES = {
   DEBT_GUARANTEE: ["채무보증", "#b93750", "6 4"],
   MONEY_LOAN: ["금전대여", "#b45e24", "4 4"],
   SUPPLY: ["공급망", "#087b82", "3 3"],
+  COLLATERAL: ["담보제공", "#258142", "6 2"],
 };
 const MATCH_NAMES = {
   EXACT: "정확 일치", NORMALIZED: "표기 일치", CROSS_ALIAS: "별칭 일치",
@@ -631,8 +633,9 @@ byId("edgeLegend").addEventListener("click", event => {
 });
 
 function renderGraphFoot() {
-  const count = edgeFilter === "SUPPLY"
-    ? `공급계약 ${visibleEdges().length}/${graph.active_supply_contracts ?? 0}건`
+  const totals = { SUPPLY: graph.active_supply_contracts, COLLATERAL: graph.active_collateral_contracts };
+  const count = Object.hasOwn(totals, edgeFilter)
+    ? `${EDGE_STYLES[edgeFilter][0]} ${visibleEdges().length}/${totals[edgeFilter] ?? 0}건`
     : `${number(graph.displayed_nodes)}개 노드`;
   byId("graphCountNote").textContent = `${count} · ${graph.as_of_date}`;
 }
@@ -671,11 +674,12 @@ function drawGraph() {
   const headers = titles.map((title, i) => cols[i].length ? `
     <text x="${x.get(i)}" y="24" text-anchor="middle" fill="#536581" font-size="15" font-weight="700">${title}</text>
   ` : "").join("");
-  const supplyCounts = new Map();
-  const supplyIndex = new Map();
-  edges.filter(edge => edge.kind === "SUPPLY").forEach(edge => {
+  const documentCounts = new Map();
+  const documentIndex = new Map();
+  const isDocumentEdge = edge => edge.kind === "SUPPLY" || edge.kind === "COLLATERAL";
+  edges.filter(isDocumentEdge).forEach(edge => {
     const pair = `${edge.source}:${edge.target}`;
-    supplyCounts.set(pair, (supplyCounts.get(pair) || 0) + 1);
+    documentCounts.set(pair, (documentCounts.get(pair) || 0) + 1);
   });
 
   const lines = edges.map(edge => {
@@ -683,11 +687,11 @@ function drawGraph() {
     if (!a || !b) return "";
     const [, color, dash] = EDGE_STYLES[edge.kind] || EDGE_STYLES.EQUITY;
     const pair = `${edge.source}:${edge.target}`;
-    const parallel = edge.kind === "SUPPLY" ? supplyCounts.get(pair) : 1;
+    const parallel = isDocumentEdge(edge) ? documentCounts.get(pair) : 1;
     let offset = edge.kind === "DEBT_GUARANTEE" ? -9 : edge.kind === "MONEY_LOAN" ? 9 : 0;
-    if (edge.kind === "SUPPLY") {
-      const index = supplyIndex.get(pair) || 0;
-      supplyIndex.set(pair, index + 1);
+    if (isDocumentEdge(edge)) {
+      const index = documentIndex.get(pair) || 0;
+      documentIndex.set(pair, index + 1);
       offset = (edgeFilter === "ALL" ? -5 : 0) + (index - (parallel - 1) / 2) * Math.min(7, 26 / parallel);
     }
     const dir = b.x >= a.x ? 1 : -1;
@@ -697,7 +701,7 @@ function drawGraph() {
     const path = a.x === b.x
       ? `M ${x1} ${y1} C ${a.x + 134} ${y1}, ${a.x + 134} ${y2}, ${b.x + 100} ${y2}`
       : `M ${x1} ${y1} C ${center} ${y1}, ${center} ${y2}, ${x2} ${y2}`;
-    const label = String(edge.label).replace("[검수필요] ", "").replace(/^(채무보증|금전대여) /, "");
+    const label = String(edge.label).replace("[검수필요] ", "").replace(/^(채무보증|금전대여|공급계약|담보제공) /, "");
     const labelX = a.x === b.x ? a.x + 130 : center;
     const labelY = (y1 + y2) / 2;
     return `
@@ -754,7 +758,14 @@ function showNodeDetail(node) {
             <summary><span><strong>${safe(other?.label)}</strong><br><span class="muted">${safe(value || kind)}</span>
               ${edge.parse_status === "NEEDS_REVIEW" ? '<span class="badge b-sim">검수 필요</span>' : ""}
             </span></summary>
-            ${edge.kind === "SUPPLY" ? `
+            ${edge.kind === "COLLATERAL" ? `
+              <p class="muted">${edge.source === node.id ? "채무자" : "담보 제공자"} ${safe(other?.label)}</p>
+              <p class="muted">${safe(edge.amount_label)} ${edge.amount_krw == null ? "미기재" : `${number(edge.amount_krw)}원`}</p>
+              ${edge.collateral_limit_krw != null ? `<p class="muted">담보한도 ${number(edge.collateral_limit_krw)}원</p>` : ""}
+              <p class="muted">기간 ${safe(edge.period_text || `${edge.valid_from || "시작일 미기재"} ~ ${edge.valid_to || "종료일 미기재"}`)}</p>
+              ${edge.asset ? `<p class="muted">담보물 · ${safe(edge.asset)}</p>` : ""}
+              ${edge.creditor_name ? `<p class="muted">채권자 · ${safe(edge.creditor_name)}</p>` : ""}
+            ` : edge.kind === "SUPPLY" ? `
               <p class="muted">${edge.source === node.id ? "구매사" : "공급사"} · ${safe(edge.item || "계약명 미기재")}</p>
               <p class="muted">계약 ${safe(edge.valid_from)} ~ ${safe(edge.valid_to || "종료일 미기재")}</p>
               <p class="muted">공개 ${safe(edge.disclosed_from)}</p>

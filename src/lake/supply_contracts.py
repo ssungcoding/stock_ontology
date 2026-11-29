@@ -6,6 +6,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from html import unescape
+from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
@@ -311,15 +312,9 @@ def build_supply_contracts(filings: list[SupplyFiling]) -> list[SupplyContractNo
     return [version for history in versions.values() for version in history]
 
 
-def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> dict[str, int]:
-    bronze = settings.data_dir / "bronze" / "opendart"
-    cache = bronze / "documents"
-    filings_df = pd.read_parquet(bronze / "disclosures.parquet")
-    candidates = {
-        str(row["rcept_no"]): row for row in filings_df.to_dict("records")
-        if re.fullmatch(r"\d{14}", str(row["rcept_no"])) and classify_supply_title(str(row["report_nm"]))
-    }
-    parties = SupplyParties(pd.read_parquet(bronze / "corp_master.parquet").to_dict("records"))
+def fetch_contract_documents(
+    settings: Settings, receipts: list[str], cache: Path, *, cached_only: bool,
+) -> dict[str, str]:
     client = None if cached_only else OpenDartClient(settings.opendart_api_key)
 
     def load(receipt: str) -> str:
@@ -331,17 +326,26 @@ def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> d
         except (httpx.HTTPError, OSError, ValueError, RuntimeError):
             return ""
 
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return {receipt: xml for receipt, xml in zip(receipts, pool.map(load, receipts), strict=True) if xml}
+
+
+def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> dict[str, int]:
+    bronze = settings.data_dir / "bronze" / "opendart"
+    filings_df = pd.read_parquet(bronze / "disclosures.parquet")
+    candidates = {
+        str(row["rcept_no"]): row for row in filings_df.to_dict("records")
+        if re.fullmatch(r"\d{14}", str(row["rcept_no"])) and classify_supply_title(str(row["report_nm"]))
+    }
+    parties = SupplyParties(pd.read_parquet(bronze / "corp_master.parquet").to_dict("records"))
+    documents = fetch_contract_documents(settings, list(candidates), bronze / "documents", cached_only=cached_only)
     silver = settings.data_dir / "silver" / "supply_filings.json"
     existing = json.loads(silver.read_text(encoding="utf-8")) if silver.exists() else []
     parsed = {item["rcept_no"]: SupplyFiling.model_validate(item) for item in existing}
-    fetched = 0
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for receipt, xml in zip(candidates, pool.map(load, candidates), strict=True):
-            if xml:
-                fetched += 1
-                filing = parse_supply_filing(xml, candidates[receipt], parties)
-                if filing:
-                    parsed[receipt] = filing
+    for receipt, xml in documents.items():
+        filing = parse_supply_filing(xml, candidates[receipt], parties)
+        if filing:
+            parsed[receipt] = filing
 
     if not parsed and candidates:
         raise RuntimeError("파싱 가능한 공급계약 원문이 없습니다.")
@@ -352,7 +356,7 @@ def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> d
     ])
     LocalFileRepository(settings.data_dir / "state").save_supply_contracts(contracts)
     return {
-        "candidate_documents": len(candidates), "available_documents": fetched, "parsed_filings": len(parsed),
+        "candidate_documents": len(candidates), "available_documents": len(documents), "parsed_filings": len(parsed),
         "identified_filings": sum(filing.buyer is not None for filing in parsed.values()),
         "contract_versions": len(contracts), "contracts": len({c.contract_key for c in contracts}),
     }

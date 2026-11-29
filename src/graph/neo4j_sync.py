@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 from ontology.validator import (
+    CollateralContractNode,
     CreditContractNode,
     DisclosureEventNode,
     EntityNode,
@@ -74,6 +75,7 @@ class InMemoryGraphStore:
         self.events: dict[str, DisclosureEventNode] = {}
         self.contracts: dict[str, CreditContractNode] = {}
         self.supply_contracts: list[SupplyContractNode] = []
+        self.collateral_contracts: list[CollateralContractNode] = []
 
     def sync_all(
         self,
@@ -84,6 +86,7 @@ class InMemoryGraphStore:
         events: list[DisclosureEventNode],
         contracts: list[CreditContractNode] | None = None,
         supply_contracts: list[SupplyContractNode] | None = None,
+        collateral_contracts: list[CollateralContractNode] | None = None,
     ) -> None:
         for e in entities:
             self.entities[e.entity_id] = e
@@ -102,11 +105,23 @@ class InMemoryGraphStore:
             for contract in supply_contracts:
                 self.entities.setdefault(contract.supplier.entity_id, contract.supplier)
                 self.entities.setdefault(contract.buyer.entity_id, contract.buyer)
+        if collateral_contracts is not None:
+            self.collateral_contracts = collateral_contracts
+            for contract in collateral_contracts:
+                self.entities.setdefault(contract.provider.entity_id, contract.provider)
+                self.entities.setdefault(contract.debtor.entity_id, contract.debtor)
 
     def query_supply_contracts(self, entity_id: str, as_of: date) -> list[SupplyContractNode]:
         return [
             contract for contract in self.supply_contracts
             if entity_id in (contract.supplier.entity_id, contract.buyer.entity_id) and contract.active_on(as_of)
+        ]
+
+    def query_collateral_contracts(self, entity_id: str, as_of: date) -> list[CollateralContractNode]:
+        return [
+            contract for contract in self.collateral_contracts
+            if entity_id in (contract.provider_entity_id, contract.counterparty_entity_id)
+            and is_contract_active(contract, as_of)
         ]
 
     def query_multihop_exposure(
@@ -303,12 +318,16 @@ class Neo4jGraphStore:
         events: list[DisclosureEventNode],
         contracts: list[CreditContractNode] | None = None,
         supply_contracts: list[SupplyContractNode] | None = None,
+        collateral_contracts: list[CollateralContractNode] | None = None,
     ) -> None:
         self.ensure_constraints()
         entity_map = {entity.entity_id: entity for entity in entities}
         for contract in supply_contracts or []:
             entity_map.setdefault(contract.supplier.entity_id, contract.supplier)
             entity_map.setdefault(contract.buyer.entity_id, contract.buyer)
+        for contract in collateral_contracts or []:
+            entity_map.setdefault(contract.provider.entity_id, contract.provider)
+            entity_map.setdefault(contract.debtor.entity_id, contract.debtor)
         with self._driver.session() as session:
             for e in entity_map.values():
                 session.run(
@@ -409,6 +428,21 @@ class Neo4jGraphStore:
                     "MERGE (c)-[:SUPPLIED_TO]->(buyer)",
                     supplier_id=contract.supplier.entity_id,
                     buyer_id=contract.buyer.entity_id,
+                    properties=props,
+                    **props,
+                )
+
+            for contract in collateral_contracts or []:
+                props = contract.model_dump(mode="json", exclude={"provider", "debtor"})
+                session.run(
+                    "MATCH (provider {entity_id: $provider_entity_id}), (debtor {entity_id: $counterparty_entity_id}) "
+                    "MERGE (c:CollateralContract {contract_id: $contract_id}) "
+                    "SET c = $properties, c.valid_from = date($valid_from), "
+                    "c.valid_to = CASE WHEN $valid_to IS NULL THEN NULL ELSE date($valid_to) END, "
+                    "c.disclosed_from = date($disclosed_from), "
+                    "c.disclosed_to = CASE WHEN $disclosed_to IS NULL THEN NULL ELSE date($disclosed_to) END "
+                    "MERGE (provider)-[:COLLATERAL_PROVIDER_OF]->(c) "
+                    "MERGE (c)-[:COLLATERAL_DEBTOR]->(debtor)",
                     properties=props,
                     **props,
                 )
