@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dart_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dart_ontology}
+      POSTGRES_USER: ${POSTGRES_USER:-dart_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dart_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    command: postgres -c shared_buffers=256MB -c max_connections=50
+    mem_limit: 1536m
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/01_init_schemas.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./semantic/02_views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dart_user} -d ${POSTGRES_DB:-dart_ontology}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: dart_neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-dart_neo4j_pass}
+      # 8GB 단일 VM OOM 방지를 위한 메모리 상한 고정
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 1G
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    mem_limit: 2560m
+    volumes:
+      - neo4jdata:/data
+
+volumes:
+  pgdata:
+  neo4jdata:

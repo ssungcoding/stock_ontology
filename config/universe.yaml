@@ -1,0 +1,42 @@
+# 가상투자 및 백테스트 공통 기준
+trading:
+  round_trip_cost_pct: 0.50
+  short_max_holding_days: 20
+  short_stop_loss_pct: -7.0
+  min_stake_pct: 5.0
+  min_sample_size: 15
+  hitl_timeout_hours: 24
+  lower_limit_ret_threshold_pct: -29.5
+  price_anomaly_ret_threshold_pct: 31.0
+
+# OpenDART corp_master.parquet에서 100% 검증된 실제 고유번호(corp_code) 기준 24개 상장사
+watch_universe:
+  # 1) 부실·회생·워크아웃 이력군 (생존 편향 방지 핵심 표본)
+  - {corp_code: "00300557", stock_code: "071460", name: "위니아", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "00149804", stock_code: "002880", name: "디와이에이", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "00126089", stock_code: "000300", name: "DH오토넥스", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "01038693", stock_code: "203650", name: "드림시큐리티", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "00153861", stock_code: "009410", name: "태영건설", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "01497869", stock_code: "363280", name: "티와이홀딩스", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "00117337", stock_code: "001520", name: "동양", bucket: "DISTRESSED_CASE"}
+  - {corp_code: "00344287", stock_code: "042670", name: "에이치디현대인프라코어", bucket: "CONTROL"}
+
+  # 2) 지배구조 개편·분할·유증/CB 사례군
+  - {corp_code: "00117212", stock_code: "000150", name: "두산", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "00159616", stock_code: "034020", name: "두산에너빌리티", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "01032486", stock_code: "241560", name: "두산밥캣", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "01105153", stock_code: "454910", name: "두산로보틱스", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "00181712", stock_code: "034730", name: "SK", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "00631518", stock_code: "096770", name: "SK이노베이션", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "00164779", stock_code: "000660", name: "SK하이닉스", bucket: "CONTROL"}
+  - {corp_code: "00160588", stock_code: "000880", name: "한화", bucket: "GOVERNANCE_CASE"}
+
+  # 3) 수주·주주환원·정상 대조군
+  - {corp_code: "00126380", stock_code: "005930", name: "삼성전자", bucket: "CONTROL"}
+  - {corp_code: "00149655", stock_code: "028260", name: "삼성물산", bucket: "CONTROL"}
+  - {corp_code: "00164742", stock_code: "005380", name: "현대자동차", bucket: "POSITIVE_CASE"}
+  - {corp_code: "00106641", stock_code: "000270", name: "기아", bucket: "POSITIVE_CASE"}
+  - {corp_code: "00164788", stock_code: "012330", name: "현대모비스", bucket: "CONTROL"}
+  - {corp_code: "00120021", stock_code: "003550", name: "LG", bucket: "CONTROL"}
+  - {corp_code: "00356361", stock_code: "051910", name: "LG화학", bucket: "GOVERNANCE_CASE"}
+  - {corp_code: "00126566", stock_code: "012450", name: "한화에어로스페이스", bucket: "POSITIVE_CASE"}

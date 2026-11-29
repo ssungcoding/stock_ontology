@@ -1,0 +1,112 @@
+# 단일 도메인 온톨로지 명세 (Single Source of Truth)
+# 검증(Pydantic) · Neo4j 제약조건 생성 · LangGraph 에이전트 프롬프트 주입에 공통 사용
+
+version: "1.1"
+
+nodes:
+  Company:
+    key: entity_id
+    required: [entity_id, entity_name]
+    optional: [stock_code, market, is_delisted, induty_code, industry_name]
+    description: "OpenDART 공식 고유번호(corp_code)에 매칭된 상장·외감 법인"
+
+  UnlistedEntity:
+    key: entity_id
+    required: [entity_id, entity_name]
+    optional: []
+    description: "공식 회사코드 미매칭 비상장 법인·SPC·투자조합 (2~3홉 우회 지배경로 보존용)"
+
+  Person:
+    key: person_key
+    required: [person_key, masked_name]
+    optional: []
+    description: "평문 생년월 폐기 후 HMAC-SHA256 해시 키로만 식별되는 임원"
+
+  EquityHolding:
+    key: holding_id
+    required: [holding_id, stake_pct, relation_type, rcept_no, match_stage, valid_from]
+    optional: [valid_to]
+    description: "지분율·공개일·근거 공시번호를 보존하기 위해 승격된 지분보유 노드"
+
+  DebtGuarantee:
+    key: contract_id
+    required: [contract_id, contract_key, rcept_no, match_stage, valid_from, disclosed_from]
+    optional: [amount_krw, equity_ratio_pct, creditor_name, valid_to, disclosed_to, parse_status]
+    description: "타인에 대한 채무보증 계약 노드 (보증인·채무자·채권자 및 이중시점 이력 보존)"
+
+  MoneyLoan:
+    key: contract_id
+    required: [contract_id, contract_key, rcept_no, match_stage, valid_from, disclosed_from]
+    optional: [amount_krw, equity_ratio_pct, valid_to, disclosed_to, parse_status]
+    description: "금전대여 계약 노드 (대여자·차입자·약정금액·만기 및 이중시점 이력 보존)"
+
+  SupplyContract:
+    key: rcept_no
+    required: [rcept_no, contract_key, match_stage, valid_from, disclosed_from]
+    optional: [item, amount_krw, valid_to, disclosed_to]
+    description: "공시 원문에서 당사자가 식별된 단일판매·공급계약. 공급자와 구매자를 연결"
+
+  IndustrySector:
+    key: induty_code
+    required: [induty_code, industry_name]
+    optional: []
+    description: "OpenDART 기업개황(induty_code) 기반 업종 노드 (동일 업종 비교 벤치마크용)"
+
+  DisclosureEvent:
+    key: rcept_no
+    required: [rcept_no, entity_id, event_code, disclosed_date, report_nm]
+    optional: [metric_value]
+    description: "OpenDART 정형 API로 수집된 공시 사건"
+
+relationships:
+  HOLDS_EQUITY:
+    from: [Company, UnlistedEntity]
+    to: [EquityHolding]
+    properties: [valid_from, valid_to]
+  TARGETS_ENTITY:
+    from: [EquityHolding]
+    to: [Company, UnlistedEntity]
+    properties: [valid_from, valid_to]
+  SERVES_AS_EXEC:
+    from: [Person]
+    to: [Company, UnlistedEntity]
+    properties: [role_title, rcept_no, valid_from, valid_to]
+  GUARANTOR_OF:
+    from: [Company, UnlistedEntity]
+    to: [DebtGuarantee]
+    properties: [valid_from, valid_to, disclosed_from, disclosed_to]
+  DEBTOR_IN:
+    from: [Company, UnlistedEntity]
+    to: [DebtGuarantee]
+    properties: [valid_from, valid_to, disclosed_from, disclosed_to]
+  LENDER_OF:
+    from: [Company, UnlistedEntity]
+    to: [MoneyLoan]
+    properties: [valid_from, valid_to, disclosed_from, disclosed_to]
+  BORROWER_IN:
+    from: [Company, UnlistedEntity]
+    to: [MoneyLoan]
+    properties: [valid_from, valid_to, disclosed_from, disclosed_to]
+  SUPPLIER_OF:
+    from: [Company, UnlistedEntity]
+    to: [SupplyContract]
+    properties: []
+  SUPPLIED_TO:
+    from: [SupplyContract]
+    to: [Company, UnlistedEntity]
+    properties: []
+  BELONGS_TO_INDUSTRY:
+    from: [Company]
+    to: [IndustrySector]
+    properties: []
+  REPORTED_EVENT:
+    from: [Company, UnlistedEntity]
+    to: [DisclosureEvent]
+    properties: [disclosed_date]
+
+rules:
+  point_in_time_filter: "valid_from <= $as_of_date AND (valid_to IS NULL OR valid_to >= $as_of_date)"
+  bitemporal_contract_filter: "disclosed_from <= $as_of_date AND (disclosed_to IS NULL OR disclosed_to >= $as_of_date) AND valid_from <= $as_of_date AND (valid_to IS NULL OR valid_to >= $as_of_date)"
+  credit_risk_direction: "채무자/차입자의 연체·회생 사건은 보증인/대여자 방향으로만 전이 (역방향 전이 금지)"
+  min_stake_pct_for_signal: 5.0
+  min_sample_size: 15

@@ -1,0 +1,50 @@
+rules:
+  - rule_id: "R_SHORT_AFFILIATE_DISTRESSED"
+    name: "계열사·모회사·임원공유 기업 회생·감사의견 비적정"
+    horizon: "SHORT"
+    direction: "SELL_AVOID"
+    category: "DISTRESSED"
+    event_codes: ["REHAB_FILING", "AUDIT_NON_CLEAN"]
+    max_hops: 3
+    min_stake_pct: 5.0
+    eval_windows: [5, 20]
+
+  - rule_id: "R_SHORT_DILUTIVE_FINANCING"
+    name: "계열사 대규모 희석성 유증·CB 또는 불리한 분할·주식교환"
+    horizon: "SHORT"
+    direction: "SELL_AVOID"
+    category: "FINANCING"
+    event_codes: ["DILUTIVE_CB_BW", "PAID_IN_CAPITAL", "MERGER_SPLIT"]
+    max_hops: 2
+    min_stake_pct: 5.0
+    eval_windows: [5, 20]
+
+  - rule_id: "R_SHORT_SUB_CONTRACT_LAG"
+    name: "자회사 대형 수주·호재의 모회사 시차 반영"
+    horizon: "SHORT"
+    direction: "BUY_CANDIDATE"
+    category: "POSITIVE"
+    event_codes: ["MAJOR_CONTRACT"]
+    max_hops: 2
+    min_stake_pct: 20.0
+    eval_windows: [5, 20]
+
+  - rule_id: "R_LONG_FREQ_OWNER_CB"
+    name: "잦은 최대주주 변경·반복 CB 발행 체질 악화"
+    horizon: "LONG"
+    direction: "SELL_AVOID"
+    category: "GOVERNANCE"
+    event_codes: ["MAX_SHAREHOLDER_CHANGE", "DILUTIVE_CB_BW"]
+    max_hops: 2
+    min_stake_pct: 5.0
+    eval_windows: [60, 120]
+
+  - rule_id: "R_LONG_INSIDER_ACCUM_BURN"
+    name: "최대주주·모회사 연속 장내 매입 및 자사주 소각"
+    horizon: "LONG"
+    direction: "BUY_CANDIDATE"
+    category: "POSITIVE"
+    event_codes: ["INSIDER_BUY", "TREASURY_BURN"]
+    max_hops: 2
+    min_stake_pct: 10.0
+    eval_windows: [60, 120]
