@@ -330,6 +330,8 @@ def run_contract_enrichment(
         raise RuntimeError("Bronze disclosures.parquet 또는 corp_master.parquet이 없습니다.")
 
     disc_df = pd.read_parquet(disc_path)
+    if "corp_name" in disc_df.columns:
+        disc_df = disc_df[disc_df["corp_name"].notna()]
     corp_master = pd.read_parquet(corp_master_path).to_dict(orient="records")
     linker = EntityLinker(corp_master)
     client = OpenDartClient(settings.opendart_api_key)
@@ -461,7 +463,13 @@ def run_contract_enrichment(
         json.dumps([c.model_dump(mode="json") for c in ordered_raw], ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    contracts = apply_bitemporal_contract_revisions(ordered_raw)
+    earliest_disc = None
+    if not disc_df.empty and "rcept_dt" in disc_df.columns:
+        valid_dts = [str(x)[:8] for x in disc_df["rcept_dt"].dropna() if len(str(x)) >= 8 and str(x)[:8].isdigit()]
+        if valid_dts:
+            s_min = min(valid_dts)
+            earliest_disc = date(int(s_min[:4]), int(s_min[4:6]), int(s_min[6:8]))
+    contracts = apply_bitemporal_contract_revisions(ordered_raw, collection_start_date=earliest_disc)
 
     # Silver 정제 계약 Parquet 저장 + Gold 상태 갱신
     if contracts:

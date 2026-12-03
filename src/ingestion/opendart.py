@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import io
+import re
 import time
 import xml.etree.ElementTree as ET
 import zipfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,23 @@ import httpx
 import pandas as pd
 
 OPENDART_BASE = "https://opendart.fss.or.kr/api"
+_XML_ENCODING_RE = re.compile(r'encoding=["\']([a-z0-9\-_]+)["\']', re.I)
+
+
+def _decode_xml_bytes(raw: bytes) -> str:
+    """Decode OpenDART XML bytes cleanly (handles 2021~2022 CP949/EUC-KR filings without mojibake)."""
+    head = raw[:256].decode("ascii", errors="ignore")
+    m = _XML_ENCODING_RE.search(head)
+    order: list[str] = []
+    if m:
+        order.append(m.group(1).lower())
+    order.extend(["utf-8", "cp949", "euc-kr"])
+    for enc in dict.fromkeys(order):
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 # 정형 보고서명 키워드 → 표준 event_code 매핑 (비정형 HTML 본문 파싱 배제)
 REPORT_EVENT_RULES: list[tuple[str, str]] = [
@@ -102,7 +121,13 @@ class OpenDartClient:
         query = {"crtfc_key": self.api_key, **params}
         url = f"{OPENDART_BASE}/{endpoint}"
         for attempt in range(4):
-            resp = httpx.get(url, params=query, timeout=self.timeout)
+            try:
+                resp = httpx.get(url, params=query, timeout=self.timeout)
+            except httpx.HTTPError:
+                if attempt < 3:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                raise
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
                 time.sleep(0.6 * (attempt + 1))
                 continue
@@ -172,7 +197,19 @@ class OpenDartClient:
     def fetch_company_overview(self, corp_code: str) -> dict[str, Any]:
         """Fetch OpenDART company.json (기업개황 — induty_code 업종코드 등)."""
         payload = self._get_payload("company.json", {"corp_code": corp_code})
-        return payload if payload.get("corp_code") else {}
+        if not payload.get("corp_code"):
+            return {}
+        return {**payload, "observed_on": date.today().isoformat()}
+
+    def fetch_stock_total_qty(
+        self, corp_code: str, bsns_year: str, reprt_code: str = "11011"
+    ) -> list[dict[str, Any]]:
+        """Fetch OpenDART stockTotqySttus.json (주식의 총수 현황 — PIT 발행주식총수)."""
+        payload = self._get_payload(
+            "stockTotqySttus.json",
+            {"corp_code": corp_code, "bsns_year": bsns_year, "reprt_code": reprt_code},
+        )
+        return payload.get("list", [])
 
     def fetch_document_xml(self, rcept_no: str, cache_dir: Path | None = None) -> str:
         """Fetch OpenDART document.xml ZIP and return decoded main XML text (with Bronze disk cache)."""
@@ -180,11 +217,20 @@ class OpenDartClient:
             cache_dir.mkdir(parents=True, exist_ok=True)
             cached = cache_dir / f"{rcept_no}.xml"
             if cached.exists():
-                return cached.read_text(encoding="utf-8", errors="replace")
+                cached_text = cached.read_text(encoding="utf-8", errors="replace")
+                # 과거 UTF-8 강제 디코딩으로 깨진 캐시(U+FFFD)는 자동 무효화 후 재다운로드
+                if cached_text and "\ufffd" not in cached_text:
+                    return cached_text
 
         url = f"{OPENDART_BASE}/document.xml"
         for attempt in range(4):
-            resp = httpx.get(url, params={"crtfc_key": self.api_key, "rcept_no": rcept_no}, timeout=self.timeout)
+            try:
+                resp = httpx.get(url, params={"crtfc_key": self.api_key, "rcept_no": rcept_no}, timeout=self.timeout)
+            except httpx.HTTPError:
+                if attempt < 3:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                return ""
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
                 time.sleep(0.8 * (attempt + 1))
                 continue
@@ -200,7 +246,7 @@ class OpenDartClient:
                 xml_names = [n for n in zf.namelist() if n.lower().endswith(".xml")]
                 target = xml_names[0] if xml_names else zf.namelist()[0]
                 raw = zf.read(target)
-            xml_text = raw.decode("utf-8", errors="replace")
+            xml_text = _decode_xml_bytes(raw)
             if cache_dir is not None and xml_text:
                 (cache_dir / f"{rcept_no}.xml").write_text(xml_text, encoding="utf-8")
             return xml_text

@@ -289,6 +289,8 @@ def main() -> None:
             print(f"{labels[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
         print(f"리포트: {result['report']}")
         print(f"상세 로그: {result['detail']}")
+        for arm, p in (result.get("csv_paths") or {}).items():
+            print(f"매매 CSV ({arm}): {p}")
     elif args.command == "simulate-monthly":
         from src.backtest.monthly_sim import ARMS, run_monthly_simulation
 
@@ -303,6 +305,8 @@ def main() -> None:
             print(f"{ARMS[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
         print(f"리포트: {result['report']}")
         print(f"상세 로그: {result['detail']}")
+        for arm, p in (result.get("csv_paths") or {}).items():
+            print(f"매매 CSV ({arm}): {p}")
     elif args.command == "eval-all":
         from eval.run_all_evals import run_all_and_write_report
 

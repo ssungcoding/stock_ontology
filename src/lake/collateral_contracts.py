@@ -64,22 +64,33 @@ def parse_collateral_filing(
 
     rows = _extract_table_rows(xml)
     main_label = "채무자" if form == "KRX" else "거래상대방"
-    start_index = next((i for i, cells in enumerate(rows)
-                        if len(cells) > 1 and re.match(r"^1\.\s*", cells[0]) and _label(cells[0]) == main_label), None)
+    # 정정공시 상단 정정전/정정후 표가 아닌 하단 확정 본문의 '1. 채무자 / 거래상대방' 행을 우선 사용
+    start_index = next((
+        i for i in range(len(rows) - 1, -1, -1)
+        if len(rows[i]) > 1 and re.match(r"^1\.\s*", rows[i][0]) and _label(rows[i][0]) == main_label
+    ), None)
     if start_index is None:
         return None
 
     provider = parties.by_id.get(filer)
     header_rows = rows[:start_index]
-    subsidiary_headers = [cells for cells in header_rows
-                          if "자회사인" in " ".join(cells) and "주요경영사항" in " ".join(cells)]
+    subsidiary_headers = [
+        cells for cells in header_rows
+        if ("자회사인" in " ".join(cells) and "주요경영사항" in " ".join(cells))
+        or (len(cells) >= 2 and cells[0].strip() in {"자회사인", "자회사명", "종속회사명"})
+    ]
     if subsidiary_headers or "자회사의" in _compact(title):
         if not subsidiary_headers:
             return None
-        named = re.search(r"자회사인\s*(.+?)\s*의\s*주요경영사항", " ".join(subsidiary_headers[-1]))
-        if not named:
+        header = subsidiary_headers[-1]
+        if len(header) >= 2 and header[0].strip() in {"자회사인", "자회사명", "종속회사명"}:
+            sub_name = header[1].strip()
+        else:
+            named = re.search(r"자회사인\s*(.+?)\s*의\s*주요경영사항", " ".join(header))
+            sub_name = named[1] if named else ""
+        if not sub_name:
             return None
-        provider, _ = parties.identify(named[1], allow_disclosed_name=True)
+        provider, _ = parties.identify(sub_name, allow_disclosed_name=True)
     elif form == "FTC":
         declaration = next((cells[cells.index("회사명") + 1] for cells in header_rows
                             if "회사명" in cells[:-1]), "")
@@ -157,7 +168,9 @@ def parse_collateral_filing(
     )
 
 
-def build_collateral_contracts(filings: list[CollateralContractNode]) -> list[CollateralContractNode]:
+def build_collateral_contracts(
+    filings: list[CollateralContractNode], *, collection_start_date: date | None = None,
+) -> list[CollateralContractNode]:
     preferred: dict[tuple, CollateralContractNode] = {}
     distinct = []
     for filing in sorted(filings, key=lambda f: (
@@ -174,14 +187,17 @@ def build_collateral_contracts(filings: list[CollateralContractNode]) -> list[Co
             continue
         preferred.setdefault(key, filing)
         distinct.append(filing)
-    consolidated = apply_bitemporal_contract_revisions(distinct)
+    consolidated = apply_bitemporal_contract_revisions(distinct, collection_start_date=collection_start_date)
     return [contract for contract in consolidated if contract.parse_status == "OK"]
 
 
 def run_collateral_enrichment(settings: Settings, *, cached_only: bool = False) -> dict[str, int]:
     bronze = settings.data_dir / "bronze" / "opendart"
+    disc_df = pd.read_parquet(bronze / "disclosures.parquet")
+    if "corp_name" in disc_df.columns:
+        disc_df = disc_df[disc_df["corp_name"].notna()]
     candidates = {
-        row["rcept_no"]: row for row in pd.read_parquet(bronze / "disclosures.parquet").to_dict("records")
+        row["rcept_no"]: row for row in disc_df.to_dict("records")
         if re.fullmatch(r"\d{14}", str(row["rcept_no"])) and _collateral_form(str(row["report_nm"]))
     }
     parties = SupplyParties(pd.read_parquet(bronze / "corp_master.parquet").to_dict("records"))
@@ -189,7 +205,11 @@ def run_collateral_enrichment(settings: Settings, *, cached_only: bool = False) 
     silver = LocalFileRepository(settings.data_dir / "silver")
     raw_path = silver.state_dir / "collateral_filings.json"
     existing = json.loads(raw_path.read_text(encoding="utf-8")) if raw_path.exists() else []
-    filings = {record["rcept_no"]: CollateralContractNode.model_validate(record) for record in existing}
+    filings = {
+        record["rcept_no"]: CollateralContractNode.model_validate(record)
+        for record in existing
+        if record["rcept_no"] in candidates
+    }
     for receipt, xml in documents.items():
         if parsed := parse_collateral_filing(xml, candidates[receipt], parties):
             filings[receipt] = parsed
@@ -198,7 +218,13 @@ def run_collateral_enrichment(settings: Settings, *, cached_only: bool = False) 
     if not documents and not filings:
         raise RuntimeError("담보제공 공시 원문을 확보하지 못했습니다.")
 
-    contracts = build_collateral_contracts(list(filings.values()))
+    earliest_disc = None
+    if not disc_df.empty and "rcept_dt" in disc_df.columns:
+        valid_dts = [str(x)[:8] for x in disc_df["rcept_dt"].dropna() if len(str(x)) >= 8 and str(x)[:8].isdigit()]
+        if valid_dts:
+            s_min = min(valid_dts)
+            earliest_disc = date(int(s_min[:4]), int(s_min[4:6]), int(s_min[6:8]))
+    contracts = build_collateral_contracts(list(filings.values()), collection_start_date=earliest_disc)
     silver._write_json(raw_path.name, [contract.model_dump(mode="json") for contract in filings.values()])
     LocalFileRepository(settings.data_dir / "state").save_collateral_contracts(contracts)
     return {

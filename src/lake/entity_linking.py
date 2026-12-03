@@ -23,6 +23,13 @@ class EntityMatchResult:
     entity_name: str
     match_stage: MatchStage
     confidence: float
+    review_candidate_id: str | None = None
+    review_candidate_name: str | None = None
+
+
+_FOOTNOTE_RE = re.compile(
+    r"[\(\[]\s*(?:주|주석|\*|상장|비상장|코스피|코스닥|해외|국내|종속|관계|계열)\s*\d*\s*[\)\]]"
+)
 
 
 def _load_alias_config(path: Path = DEFAULT_ALIASES_PATH) -> tuple[list[str], dict[str, str]]:
@@ -35,7 +42,9 @@ def _load_alias_config(path: Path = DEFAULT_ALIASES_PATH) -> tuple[list[str], di
 
 def normalize_corp_name(name: str, strip_tokens: list[str] | None = None) -> str:
     tokens = strip_tokens if strip_tokens is not None else _load_alias_config()[0]
-    s = name.strip()
+    s = re.sub(r"[\r\n\t]+", " ", name).strip()
+    # 공시 각주 표기 (주1), (*3), (상장) 등 제거 후 법인 접미사 제거
+    s = _FOOTNOTE_RE.sub("", s)
     for tok in tokens:
         s = s.replace(tok, "")
     s = re.sub(r"[\s·ㆍ.,\-_/()\[\]]+", "", s)
@@ -159,14 +168,17 @@ class EntityLinker:
             if score > best_score:
                 best_score, best_row = score, row
         if best_row is not None and best_score >= self.review_threshold:
+            # 4단계 유사도 후보는 타사 오병합 방지를 위해 UnlistedEntity로 격리하고 검수 후보만 기록
             return EntityMatchResult(
                 cleaned,
                 norm,
-                best_row["corp_code"],
-                "Company",
-                best_row["corp_name"],
+                make_unlisted_id(norm),
+                "UnlistedEntity",
+                cleaned,
                 "MANUAL_REVIEW",
                 round(best_score, 3),
+                review_candidate_id=best_row["corp_code"],
+                review_candidate_name=best_row["corp_name"],
             )
 
         # 미매칭 비상장 법인·SPC·투자조합도 UnlistedEntity로 보존해 2~3홉 우회 경로 유지

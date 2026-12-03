@@ -423,6 +423,12 @@ class LocalFileRepository:
     def load_supply_contracts(self) -> list[SupplyContractNode]:
         return [SupplyContractNode(**r) for r in self._read_json("gold_supply_contracts.json", [])]
 
+    def save_supply_orders(self, orders: list[dict[str, Any]]) -> None:
+        self._write_contract_snapshot("gold_supply_orders.json", orders)
+
+    def load_supply_orders(self) -> list[dict[str, Any]]:
+        return list(self._read_json("gold_supply_orders.json", []))
+
     def save_financials(self, records: list[dict[str, Any]]) -> None:
         self._write_contract_snapshot("gold_financials.json", records)
 

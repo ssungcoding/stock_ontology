@@ -172,9 +172,16 @@ def run_backfill(
     data_dir: Path | None = None,
     reports_dir: Path | None = None,
     universe_path: Path | None = None,
+    max_1hop_affiliates: int = 60,
 ) -> dict[str, Any]:
     """Run Bronze -> Silver -> Gold -> Graph -> 5Y Backtest -> Go/No-Go report."""
-    base_data = data_dir or settings.data_dir
+    resolved_mode = mode
+    if mode == "auto":
+        resolved_mode = (
+            "live" if (settings.opendart_api_key and settings.data_go_kr_api_key) else "fixture"
+        )
+    # 기본 경로에서 fixture 실행 시 실데이터 Bronze(data/bronze) 오염을 방지하기 위해 fixture 하위 디렉터리로 격리
+    base_data = data_dir or (settings.data_dir / "fixture" if resolved_mode == "fixture" else settings.data_dir)
     base_reports = reports_dir or (PROJECT_ROOT / "reports")
     cfg = _load_universe_config()
     if universe_path is not None:
@@ -182,12 +189,6 @@ def run_backfill(
         if custom_uni.get("watch_universe"):
             cfg = {**cfg, "watch_universe": custom_uni["watch_universe"]}
     trading_cfg = cfg["trading"]
-
-    resolved_mode = mode
-    if mode == "auto":
-        resolved_mode = (
-            "live" if (settings.opendart_api_key and settings.data_go_kr_api_key) else "fixture"
-        )
 
     if resolved_mode == "fixture":
         raw = generate_realistic_5y_raw_dataset()
@@ -266,23 +267,25 @@ def run_backfill(
                 if done_i % 8 == 0 or done_i == len(watch):
                     print(f"  진행률: {done_i}/{len(watch)}개사 완료", flush=True)
 
-        # 1홉 연결 상장 계열사 최대 12개 자동 확장 (멀티홉 백테스트 시세·공시 완결성 확보)
+        # 1홉 연결 상장 계열사를 지분율 중요도 순으로 정렬해 최대 max_1hop_affiliates개 자동 확장
         linker = EntityLinker(corp_master)
         _, pre_h1, _ = parse_major_shareholders(raw_hyslr, linker)
         _, pre_h2, _ = parse_other_corp_investments(raw_otrcpr, "", linker)
-        connected_listed: list[str] = []
+        connected_stake: dict[str, float] = {}
         for h in pre_h1 + pre_h2:
             if h.stake_pct < float(trading_cfg["min_stake_pct"]):
                 continue
             for cand in (h.holder_entity_id, h.target_entity_id):
                 if (
                     cand not in seed_codes
-                    and cand not in connected_listed
                     and cand in corp_by_code
                     and corp_by_code[cand].get("stock_code")
                 ):
-                    connected_listed.append(cand)
-        extra_targets = connected_listed[:12]
+                    connected_stake[cand] = max(connected_stake.get(cand, 0.0), float(h.stake_pct))
+        connected_listed = [
+            cid for cid, _ in sorted(connected_stake.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        extra_targets = connected_listed[:max_1hop_affiliates]
         if extra_targets:
             print(f"[3/5] 1홉 연결 상장 계열사 {len(extra_targets)}개사 병렬 추가 수집 중...", flush=True)
 
@@ -308,7 +311,12 @@ def run_backfill(
     # Bronze Parquet 멱등 저장 (원본 데이터 — 임원 생년월은 개인정보 보호상 저장하지 않음)
     bronze = base_data / "bronze"
     save_bronze_parquet(corp_master, bronze / "opendart" / "corp_master.parquet", ["corp_code"])
-    save_bronze_parquet(raw_disclosures, bronze / "opendart" / "disclosures.parquet", ["rcept_no"])
+    disc_path = bronze / "opendart" / "disclosures.parquet"
+    save_bronze_parquet(raw_disclosures, disc_path, ["rcept_no"])
+    if resolved_mode == "live" and disc_path.exists():
+        disc_clean = pd.read_parquet(disc_path)
+        if "corp_name" in disc_clean.columns and disc_clean["corp_name"].isna().any():
+            disc_clean[disc_clean["corp_name"].notna()].to_parquet(disc_path, index=False)
     if raw_hyslr:
         save_bronze_parquet(raw_hyslr, bronze / "opendart" / "hyslr.parquet", [])
     if raw_otrcpr:

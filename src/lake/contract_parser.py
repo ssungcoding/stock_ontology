@@ -188,26 +188,21 @@ def parse_credit_contract_xml(
         joined = " ".join(cells)
         c0 = cells[0].replace(" ", "")
 
-        # 요약 재무상황 / 하단 기 보증잔액 표 진입 시 메인 계약 파싱 종료 (다른 채무자 덮어쓰기 방지)
-        if any(
-            stop in c0
-            for stop in (
-                "기타투자판단",
-                "※관련공시",
-                "관련공시",
-                "인적사항",
-                "자산총계",
-                "채무보증잔액",
-            )
-        ):
-            if counterparty_raw:
-                break
+        # 1) 정정공시 원공시 제출일 (stop-word '관련공시' 검사보다 반드시 먼저 처리)
+        if "정정관련공시서류제출일" in c0 and len(cells) >= 2:
+            amended_orig_date = _parse_date_any(cells[-1])
             continue
 
-        # 1) 자회사 주요경영사항: 실제 보증인/대여자 법인명 식별
-        if "자회사인" in joined and "주요경영사항" in joined:
+        # 2) 자회사 주요경영사항: 실제 보증인/대여자 법인명 식별 (2셀 ['자회사인', '(주)OOO'] 및 1셀 모두 지원)
+        if ("자회사인" in joined and "주요경영사항" in joined) or (
+            len(cells) >= 2 and cells[0].strip() in {"자회사인", "자회사명", "종속회사명"}
+        ):
             is_subsidiary_filing = True
-            if len(cells) >= 2 and "자회사인" in cells[0]:
+            if len(cells) >= 2 and cells[0].strip() in {"자회사인", "자회사명", "종속회사명"}:
+                cand = cells[1].strip()
+                if not _is_placeholder(cand):
+                    provider_raw = cand
+            elif len(cells) >= 2 and "자회사인" in cells[0]:
                 cand = cells[1].strip()
                 if not _is_placeholder(cand):
                     provider_raw = cand
@@ -217,9 +212,19 @@ def parse_credit_contract_xml(
                     provider_raw = m_sub.group(1).strip()
             continue
 
-        # 2) 정정공시 원공시 제출일
-        if "정정관련공시서류제출일" in c0 and len(cells) >= 2:
-            amended_orig_date = _parse_date_any(cells[-1])
+        # 요약 재무상황 / 하단 기 보증잔액 표 진입 시 메인 계약 파싱 종료 (다른 채무자 덮어쓰기 방지)
+        if c0.startswith(("관련공시", "※관련공시")) or any(
+            stop in c0
+            for stop in (
+                "기타투자판단",
+                "※관련공시",
+                "인적사항",
+                "자산총계",
+                "채무보증잔액",
+            )
+        ):
+            if counterparty_raw:
+                break
             continue
 
         # 정정 전/후 비교표 행은 건너뛰어 하단 최신 확정 본문 테이블에서 정확히 읽음
@@ -360,6 +365,8 @@ CreditContractT = TypeVar("CreditContractT", bound=CreditContractNode)
 
 def apply_bitemporal_contract_revisions(
     contracts: list[CreditContractT],
+    *,
+    collection_start_date: date | None = None,
 ) -> list[CreditContractT]:
     """Group original + amendment filings into one contract history and close superseded disclosed_to."""
     if not contracts:
@@ -377,7 +384,12 @@ def apply_bitemporal_contract_revisions(
         if c.is_amendment:
             cands: list[CreditContractT] = []
             if c.amended_orig_date is not None:
-                cands = [p for p in prev_list if p.disclosed_from == c.amended_orig_date]
+                cands = [
+                    p
+                    for p in prev_list
+                    if p.disclosed_from == c.amended_orig_date
+                    or (p.is_amendment and p.amended_orig_date == c.amended_orig_date)
+                ]
             if not cands:
                 cands = [p for p in prev_list if p.valid_from == c.valid_from]
 
@@ -405,6 +417,16 @@ def apply_bitemporal_contract_revisions(
             matched_keys = list(dict.fromkeys(p.contract_key for p in cands))
             if len(matched_keys) == 1 and not matched_keys[0].startswith("ORPHAN_AMEND:"):
                 updated = c.model_copy(update={"contract_key": matched_keys[0]})
+            elif (
+                collection_start_date is not None
+                and c.amended_orig_date is not None
+                and c.amended_orig_date < collection_start_date
+                and c.parse_status == "OK"
+            ):
+                # 수집 시작연도 이전 원공시를 적법하게 연장·정정한 공시는 확정 본문이 완비된 독립 계약으로 보존
+                updated = c.model_copy(
+                    update={"contract_key": f"{c.contract_type}:PRE_{c.amended_orig_date.isoformat()}_{c.rcept_no}"}
+                )
             else:
                 # 원공시가 미확인 또는 모호한 정정은 기존 독립 계약을 닫지 않고 검수 대상으로 격리
                 updated = c.model_copy(

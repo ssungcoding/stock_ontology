@@ -31,7 +31,8 @@ UNKNOWN_BUYER = re.compile(
 )
 LEGAL_NAME = re.compile(
     r"주식회사|㈜|\(주\)|유한회사|유한공사|유한책임회사|"
-    r"\b(?:Inc|Corp|Co|Ltd|Limited|LLC|LLP|GmbH|B\.?V|S\.?A|S\.?L|Pte|PLC)\.?\)?$",
+    r"송전청|전력청|철도청|국방부|방위사업청|조달청|"
+    r"\b(?:Inc|Corp|Co|Ltd|Limited|LLC|LLP|GmbH|B\.?V|S\.?A|S\.?L|Pte|PLC|SF|AG|ASA|N\.?V|AB|S\.?p\.?A|K\.?K|Authority|Ministry)\.?\)?$",
     re.I,
 )
 NAMED_AGENCIES = {"방위사업청", "대한민국방위사업청", "조달청", "국방과학연구소"}
@@ -122,25 +123,32 @@ def parse_supply_filing(xml: str, row: dict, parties: SupplyParties) -> SupplyFi
         return None
 
     tables = _extract_table_rows(xml)
-    main_start = next((i for i, cells in enumerate(tables) if re.match(
-        r"^1\.\s*판매\s*[ㆍ·・/]?\s*공급\s*계약", cells[0],
-    )), None)
+    # 정정공시 상단 정정전/정정후 표가 아닌 하단 확정 본문의 '1. 판매·공급계약' 행을 우선 사용
+    main_start = next((
+        i for i in range(len(tables) - 1, -1, -1)
+        if re.match(r"^1\.\s*판매\s*[ㆍ·・/]?\s*공급\s*계약", tables[i][0])
+    ), None)
     if main_start is None:
         return None
 
     supplier = parties.by_id.get(filed_id)
     headers = [
         cells for cells in tables[:main_start]
-        if "자회사인" in " ".join(cells) and "주요경영사항" in " ".join(cells)
+        if ("자회사인" in " ".join(cells) and "주요경영사항" in " ".join(cells))
+        or (len(cells) >= 2 and cells[0].strip() in {"자회사인", "자회사명", "종속회사명"})
     ]
     if headers or "자회사의" in title.replace(" ", ""):
         if not headers:
             return None
         header = headers[-1]
-        subsidiary = re.search(r"자회사인\s*(.+?)\s*의\s*주요경영사항", " ".join(header))
-        if not subsidiary:
+        if len(header) >= 2 and header[0].strip() in {"자회사인", "자회사명", "종속회사명"}:
+            sub_name = header[1].strip()
+        else:
+            subsidiary = re.search(r"자회사인\s*(.+?)\s*의\s*주요경영사항", " ".join(header))
+            sub_name = subsidiary[1].strip() if subsidiary else ""
+        if not sub_name:
             return None
-        supplier, _ = parties.identify(subsidiary[1].strip(), allow_disclosed_name=True)
+        supplier, _ = parties.identify(sub_name, allow_disclosed_name=True)
     if supplier is None:
         return None
 
@@ -312,6 +320,80 @@ def build_supply_contracts(filings: list[SupplyFiling]) -> list[SupplyContractNo
     return [version for history in versions.values() for version in history]
 
 
+def build_supply_orders(filings: list[SupplyFiling]) -> list[dict[str, object]]:
+    """Build bi-temporal order ledger keeping BOTH named buyers and regional/undisclosed orders (no fake nodes)."""
+    histories: dict[str, dict[str, list[SupplyFiling]]] = defaultdict(dict)
+    versions: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for filing in sorted(filings, key=lambda f: (f.disclosed_on, f.filed_entity_id != f.supplier.entity_id, f.rcept_no)):
+        supplier_history = histories[filing.supplier.entity_id]
+        if filing.change == "NEW":
+            possible = {
+                key for key, history in supplier_history.items()
+                if any(
+                    original.change == "NEW"
+                    and original.disclosed_on == filing.disclosed_on
+                    and original.filed_entity_id != filing.filed_entity_id
+                    and original.item and _fingerprint(original) == _fingerprint(filing)
+                    for original in history
+                )
+            }
+            if len(possible) == 1:
+                supplier_history[next(iter(possible))].append(filing)
+                continue
+        else:
+            possible = _matches_change(filing, supplier_history)
+            if len(possible) > 1 or (not possible and filing.change == "END"):
+                continue
+
+        key = next(iter(possible)) if len(possible) == 1 else filing.rcept_no
+        supplier_history.setdefault(key, []).append(filing)
+        history = versions[key]
+        prior = history[-1] if history and history[-1]["disclosed_to"] is None else None
+        if prior:
+            if prior["disclosed_from"] == filing.disclosed_on.isoformat():
+                history.pop()
+            else:
+                history[-1] = {**prior, "disclosed_to": (filing.disclosed_on - timedelta(days=1)).isoformat()}
+
+        if filing.change == "END":
+            end = filing.terminated_on or filing.disclosed_on
+            if prior and end > filing.disclosed_on:
+                prior_vf = date.fromisoformat(str(prior["valid_from"]))
+                prior_vt = date.fromisoformat(str(prior["valid_to"])) if prior["valid_to"] else date.max
+                if end > prior_vf:
+                    history.append({
+                        **prior,
+                        "rcept_no": filing.rcept_no,
+                        "disclosed_from": filing.disclosed_on.isoformat(),
+                        "disclosed_to": None,
+                        "valid_to": min(end - timedelta(days=1), prior_vt).isoformat(),
+                    })
+            continue
+        if filing.amount_krw is None and not filing.item:
+            continue
+
+        prior_vf_dt = date.fromisoformat(str(prior["valid_from"])) if prior else None
+        start = filing.starts_on or prior_vf_dt or filing.signed_on or filing.disclosed_on
+        if filing.ends_on and filing.ends_on < start:
+            continue
+        history.append({
+            "contract_key": key,
+            "rcept_no": filing.rcept_no,
+            "supplier_entity_id": filing.supplier.entity_id,
+            "supplier_name": filing.supplier.entity_name,
+            "buyer_entity_id": filing.buyer.entity_id if filing.buyer else None,
+            "buyer_name": filing.buyer.entity_name if filing.buyer else (filing.buyer_name or "미공개 거래처"),
+            "is_buyer_disclosed": filing.buyer is not None,
+            "item": filing.item,
+            "amount_krw": filing.amount_krw,
+            "valid_from": start.isoformat(),
+            "valid_to": filing.ends_on.isoformat() if filing.ends_on else None,
+            "disclosed_from": filing.disclosed_on.isoformat(),
+            "disclosed_to": None,
+        })
+    return [version for history in versions.values() for version in history]
+
+
 def fetch_contract_documents(
     settings: Settings, receipts: list[str], cache: Path, *, cached_only: bool,
 ) -> dict[str, str]:
@@ -321,7 +403,9 @@ def fetch_contract_documents(
         path = cache / f"{receipt}.xml"
         try:
             if path.exists():
-                return path.read_text(encoding="utf-8")
+                cached_text = path.read_text(encoding="utf-8", errors="replace")
+                if cached_text and ("\ufffd" not in cached_text or cached_only):
+                    return cached_text
             return client.fetch_document_xml(receipt, cache) if client else ""
         except (httpx.HTTPError, OSError, ValueError, RuntimeError):
             return ""
@@ -333,6 +417,8 @@ def fetch_contract_documents(
 def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> dict[str, int]:
     bronze = settings.data_dir / "bronze" / "opendart"
     filings_df = pd.read_parquet(bronze / "disclosures.parquet")
+    if "corp_name" in filings_df.columns:
+        filings_df = filings_df[filings_df["corp_name"].notna()]
     candidates = {
         str(row["rcept_no"]): row for row in filings_df.to_dict("records")
         if re.fullmatch(r"\d{14}", str(row["rcept_no"])) and classify_supply_title(str(row["report_nm"]))
@@ -341,7 +427,11 @@ def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> d
     documents = fetch_contract_documents(settings, list(candidates), bronze / "documents", cached_only=cached_only)
     silver = settings.data_dir / "silver" / "supply_filings.json"
     existing = json.loads(silver.read_text(encoding="utf-8")) if silver.exists() else []
-    parsed = {item["rcept_no"]: SupplyFiling.model_validate(item) for item in existing}
+    parsed = {
+        item["rcept_no"]: SupplyFiling.model_validate(item)
+        for item in existing
+        if item["rcept_no"] in candidates
+    }
     for receipt, xml in documents.items():
         filing = parse_supply_filing(xml, candidates[receipt], parties)
         if filing:
@@ -350,13 +440,17 @@ def run_supply_enrichment(settings: Settings, *, cached_only: bool = False) -> d
     if not parsed and candidates:
         raise RuntimeError("파싱 가능한 공급계약 원문이 없습니다.")
     contracts = build_supply_contracts(list(parsed.values()))
+    orders = build_supply_orders(list(parsed.values()))
     silver.parent.mkdir(parents=True, exist_ok=True)
     LocalFileRepository(silver.parent)._write_json(silver.name, [
         row.model_dump(mode="json") for row in parsed.values()
     ])
-    LocalFileRepository(settings.data_dir / "state").save_supply_contracts(contracts)
+    state_repo = LocalFileRepository(settings.data_dir / "state")
+    state_repo.save_supply_contracts(contracts)
+    state_repo.save_supply_orders(orders)
     return {
         "candidate_documents": len(candidates), "available_documents": len(documents), "parsed_filings": len(parsed),
         "identified_filings": sum(filing.buyer is not None for filing in parsed.values()),
         "contract_versions": len(contracts), "contracts": len({c.contract_key for c in contracts}),
+        "order_versions": len(orders), "orders": len({str(o["contract_key"]) for o in orders}),
     }

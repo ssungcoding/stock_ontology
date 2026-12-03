@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -12,10 +13,34 @@ from typing import Any
 
 import pandas as pd
 
-from ontology.validator import CollateralContractNode, CreditContractNode, EquityHoldingNode, ExecutiveTenureEdge, SupplyContractNode
+from ontology.validator import (
+    CollateralContractNode,
+    CreditContractNode,
+    DisclosureEventNode,
+    EquityHoldingNode,
+    ExecutiveTenureEdge,
+    SupplyContractNode,
+)
 from src.db_repo import LocalFileRepository
+from src.lake.contract_parser import induty_code_to_name
 
 RELATIONS = ("equity", "shared_executives", "debt_guarantees", "money_loans", "supply", "collateral")
+_KOREAN_PERSON_RE = re.compile(r"^[가-힣]{2,4}$")
+_FUND_BRIDGE_RE = re.compile(
+    r"투자조합|사모투자|펀드|PFV|신성장|벤처|밸류업|자산운용|투자목적|특수목적|SPC", re.I
+)
+_OUTSIDE_EXEC_RE = re.compile(r"사외|감사|기타비상무")
+_NOISE_DISCLOSURE_RE = re.compile(
+    r"기업설명회\(IR\)|의결권대리행사|특정증권등소유상황보고서|대량보유상황보고서\(약식\)|"
+    r"주주총회소집|주주명부폐쇄|증권신고서\(채무증권\)|일괄신고추가서류|투자설명서|효력발생안내|"
+    r"주식매수선택권|기업지배구조보고서|지속가능경영보고서|최대주주등소유주식변동신고서"
+)
+_ADVERSE_EVENT_CODES = {"REHAB_FILING", "AUDIT_NON_CLEAN", "PAID_IN_CAPITAL", "DILUTIVE_CB_BW", "MERGER_SPLIT"}
+_LINKED_FILING_KEYWORDS = (
+    "잠정)실적", "잠정실적", "공급계약", "채무보증", "금전대여", "담보제공",
+    "유상증자", "전환사채", "신주인수권부사채", "주식소각", "자기주식", "배당",
+    "합병", "분할", "회생", "감사의견", "최대주주변경", "소송", "신규시설투자",
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +66,9 @@ class MonthlyData:
     collateral: list[CollateralContractNode] = field(default_factory=list)
     industries: list[dict[str, Any]] = field(default_factory=list)
     financials: list[dict[str, Any]] = field(default_factory=list)
+    entity_directory: dict[str, dict[str, Any]] = field(default_factory=dict)
+    events: list[DisclosureEventNode] = field(default_factory=list)
+    supply_orders: list[dict[str, Any]] = field(default_factory=list)
 
     def latest(self, entity_id: str, day: date) -> Quote | None:
         prices = self.quotes.get(entity_id, [])
@@ -78,8 +106,18 @@ def load_monthly_data(
     data_dir: Path, first_cutoff: date, *, universe_entity_ids: list[str] | None = None,
 ) -> MonthlyData:
     repo = LocalFileRepository(data_dir / "state")
-    companies, _, holdings, tenures, _, gold_prices, benchmark = repo.load_gold()
+    companies, _, holdings, tenures, events, gold_prices, benchmark = repo.load_gold()
     company_by_id = {company.entity_id: company for company in companies if company.stock_code}
+    entity_directory = {
+        e.entity_id: {
+            "name": e.entity_name,
+            "entity_type": e.entity_type,
+            "stock_code": e.stock_code,
+            "induty_code": e.induty_code,
+            "industry_name": e.industry_name or induty_code_to_name(e.induty_code),
+        }
+        for e in companies
+    }
     priced_ids = set(gold_prices.loc[gold_prices.trade_date <= first_cutoff, "entity_id"]) & company_by_id.keys()
     if universe_entity_ids is not None:
         requested = set(universe_entity_ids)
@@ -117,6 +155,8 @@ def load_monthly_data(
 
     bronze = data_dir / "bronze" / "opendart"
     disclosures = pd.read_parquet(bronze / "disclosures.parquet")
+    if "corp_name" in disclosures.columns:
+        disclosures = disclosures[disclosures["corp_name"].notna()]
     filings = []
     for row in disclosures.itertuples(index=False):
         receipt = _text(row.rcept_no)
@@ -129,29 +169,57 @@ def load_monthly_data(
         })
     filings.sort(key=lambda row: (row["published_on"], row["receipt"]))
 
-    industries = []
+    # company_overview.parquet 및 gold_entities에서 업종(KSIC 코드 + 한글 업종명) 로드
+    # shortcut: OpenDART company.json은 과거 업종 변경 이력을 제공하지 않는 정적 구조 분류
+    industries_by_id: dict[str, dict[str, Any]] = {}
+    for e in companies:
+        if e.induty_code:
+            industries_by_id[e.entity_id] = {
+                "entity_id": e.entity_id,
+                "observed_on": None,
+                "induty_code": e.induty_code,
+                "industry_name": e.industry_name or induty_code_to_name(e.induty_code),
+            }
     profile_path = bronze / "company_overview.parquet"
     if profile_path.exists():
         for row in pd.read_parquet(profile_path).to_dict("records"):
-            observed = _as_date(row.get("observed_on"))
             code = _text(row.get("induty_code"))
-            if observed and code:
-                industries.append({"entity_id": _text(row["corp_code"]), "observed_on": observed, "induty_code": code})
+            eid = _text(row.get("corp_code"))
+            if eid and code:
+                industries_by_id[eid] = {
+                    "entity_id": eid,
+                    "observed_on": None,
+                    "induty_code": code,
+                    "industry_name": induty_code_to_name(code),
+                }
+    industries = list(industries_by_id.values())
 
     index = {
         row.trade_date: Decimal(str(row.close_val))
         for row in benchmark.sort_values("trade_date").itertuples(index=False) if row.index_code == "KOSPI" and row.close_val > 0
     }
+    supply_contracts = repo.load_supply_contracts()
+    collateral_contracts = repo.load_collateral_contracts()
+    for sc in supply_contracts:
+        entity_directory.setdefault(sc.supplier.entity_id, {"name": sc.supplier.entity_name, "entity_type": sc.supplier.entity_type, "stock_code": sc.supplier.stock_code})
+        entity_directory.setdefault(sc.buyer.entity_id, {"name": sc.buyer.entity_name, "entity_type": sc.buyer.entity_type, "stock_code": sc.buyer.stock_code})
+    for cc in collateral_contracts:
+        entity_directory.setdefault(cc.provider.entity_id, {"name": cc.provider.entity_name, "entity_type": cc.provider.entity_type, "stock_code": cc.provider.stock_code})
+        entity_directory.setdefault(cc.debtor.entity_id, {"name": cc.debtor.entity_name, "entity_type": cc.debtor.entity_type, "stock_code": cc.debtor.stock_code})
+
     return MonthlyData(
         universe=universe, quotes=dict(quotes), index=index, filings=filings,
         company_names={entity: company_by_id[entity].entity_name for entity in universe},
-        holdings=holdings, tenures=tenures, credit=repo.load_contracts(), supply=repo.load_supply_contracts(),
-        collateral=repo.load_collateral_contracts(), industries=industries,
-        financials=repo.load_financials(),
+        holdings=holdings, tenures=tenures, credit=repo.load_contracts(), supply=supply_contracts,
+        collateral=collateral_contracts, industries=industries,
+        financials=repo.load_financials(), entity_directory=entity_directory,
+        events=events, supply_orders=repo.load_supply_orders(),
     )
 
 
-def _market_features(data: MonthlyData, entity: str, as_of: date, market_day: date) -> dict[str, Any]:
+def _market_features(
+    data: MonthlyData, entity: str, as_of: date, market_day: date, kospi_1m_ret: float | None = None,
+) -> dict[str, Any]:
     quotes = data.quotes.get(entity, [])
     end = bisect_right(quotes, as_of, key=lambda quote: quote.day)
     latest = quotes[end - 1] if end else None
@@ -171,11 +239,80 @@ def _market_features(data: MonthlyData, entity: str, as_of: date, market_day: da
                 daily.append(rate / 100 if rate is not None else float(row.raw_close / quotes[i - 1].raw_close - 1))
         out[f"return_{months}m_pct"] = round((prod(1 + ret for ret in daily) - 1) * 100, 4) if daily else None
         out[f"vol_{months}m_annualized_pct"] = round(stdev(daily) * sqrt(252) * 100, 4) if len(daily) > 1 else None
+    # 추세·낙폭·시장상대강도 (전부 as_of 이하 확정 시세만 사용, 두 GPT에 공정 동일 제공)
+    if latest and end >= 2:
+        px_now = float(latest.raw_close)
+        if end >= 20:
+            ma20 = sum(float(q.raw_close) for q in quotes[end - 20 : end]) / 20.0
+            out["ma20_gap_pct"] = round((px_now / ma20 - 1) * 100, 2) if ma20 > 0 else None
+        if end >= 60:
+            ma60 = sum(float(q.raw_close) for q in quotes[end - 60 : end]) / 60.0
+            out["ma60_gap_pct"] = round((px_now / ma60 - 1) * 100, 2) if ma60 > 0 else None
+        w3m = (pd.Timestamp(as_of) - pd.DateOffset(months=3)).date()
+        s3m = bisect_right(quotes, w3m, key=lambda quote: quote.day)
+        win3 = quotes[max(0, s3m - 1) : end]
+        if len(win3) >= 2:
+            hi3 = max(float(q.raw_close) for q in win3)
+            out["drawdown_from_3m_high_pct"] = round((px_now / hi3 - 1) * 100, 2) if hi3 > 0 else None
+    if out.get("return_1m_pct") is not None and kospi_1m_ret is not None:
+        out["rel_1m_vs_kospi_pct"] = round(float(out["return_1m_pct"]) - float(kospi_1m_ret), 2)
     return out
 
 
 def _eok(val: Any) -> float | None:
     return round(float(val) / 100_000_000, 1) if val is not None else None
+
+
+def _benchmark_context(index: dict[date, Decimal], as_of: date) -> dict[str, Any]:
+    days = sorted(day for day in index if day <= as_of)
+    if not days:
+        return {}
+    latest_day = days[-1]
+    latest_val = float(index[latest_day])
+    out: dict[str, Any] = {"kospi_date": latest_day.isoformat(), "kospi_close": round(latest_val, 2)}
+    for months in (1, 3):
+        watch_start = (pd.Timestamp(as_of) - pd.DateOffset(months=months)).date()
+        start_idx = bisect_right(days, watch_start)
+        if start_idx > 0 and latest_day >= watch_start:
+            base_val = float(index[days[start_idx - 1]])
+            out[f"kospi_return_{months}m_pct"] = round((latest_val / base_val - 1) * 100, 2) if base_val > 0 else None
+        else:
+            out[f"kospi_return_{months}m_pct"] = None
+    recent_days = days[-21:]
+    if len(recent_days) >= 3:
+        rets = [float(index[recent_days[i]] / index[recent_days[i - 1]] - 1) for i in range(1, len(recent_days))]
+        out["kospi_vol_20d_annualized_pct"] = round(stdev(rets) * sqrt(252) * 100, 2) if len(rets) > 1 else None
+    return out
+
+
+def _entity_label(data: MonthlyData, eid: str, latest_identities: dict[str, dict[str, Any]]) -> tuple[str | None, str | None]:
+    info = data.entity_directory.get(eid)
+    if info:
+        name = info.get("name") or data.company_names.get(eid)
+        if info.get("stock_code"):
+            return name, "ListedCompany"
+        if info.get("entity_type") == "UnlistedEntity" and name and _KOREAN_PERSON_RE.match(name.strip()):
+            return name, "Individual"
+        return name, "UnlistedCompany" if info.get("entity_type") == "UnlistedEntity" else "Company"
+    ident = latest_identities.get(eid)
+    if ident and ident.get("company_name"):
+        return ident["company_name"], "ListedCompany" if ident.get("stock_code") else "Company"
+    if eid in data.company_names:
+        return data.company_names[eid], "ListedCompany"
+    return None, None
+
+
+def _fact_priority(kind: str, row: dict[str, Any], universe: set[str], as_of: date) -> tuple:
+    both_in = int(row["from"] in universe and row["to"] in universe)
+    pub = row["published_on"]
+    if kind == "equity":
+        return (both_in, float(row.get("stake_pct") or 0.0), pub)
+    if kind in ("debt_guarantees", "money_loans", "collateral"):
+        return (float(row.get("equity_ratio_pct") or 0.0), float(row.get("amount_krw") or 0.0), pub)
+    if kind == "supply":
+        recent_cut = (as_of - timedelta(days=540)).isoformat()
+        return (int(pub >= recent_cut), float(row.get("amount_krw") or 0.0), pub)
+    return (both_in, pub, tuple(row["evidence"]))
 
 
 def build_decision_input(
@@ -190,32 +327,74 @@ def build_decision_input(
     window_start = (pd.Timestamp(as_of + timedelta(days=1)) - pd.DateOffset(months=1)).date()
     market_day = max(day for day in data.index if day <= as_of)
 
+    bench_ctx = _benchmark_context(data.index, as_of)
+    kospi_1m_ret = bench_ctx.get("kospi_return_1m_pct")
+    event_code_by_rcept = {ev.rcept_no: ev.event_code for ev in data.events if ev.disclosed_date <= as_of}
+
     market = []
+    market_by_id: dict[str, dict[str, Any]] = {}
     for entity in data.universe:
         identity = latest_identities.get(entity, {})
-        market.append({
-            **_market_features(data, entity, as_of, market_day),
+        row_m = {
+            **_market_features(data, entity, as_of, market_day, kospi_1m_ret=kospi_1m_ret),
             "name": identity.get("company_name") or data.company_names.get(entity),
             "stock_code": identity.get("stock_code") or None,
             "evidence": f"PRICE:{entity}",
-        })
+        }
+        market.append(row_m)
+        market_by_id[entity] = row_m
+
+    # 반복성 잡공시 제외 + 종목당 최근 1개월 핵심 공시 상위 6건으로 경량화 (72KB -> ~15KB)
+    disc_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in filings:
+        if row["entity_id"] not in universe or row["published_on"] < window_start:
+            continue
+        rno = row["receipt"]
+        title = row["title"]
+        if rno not in event_code_by_rcept and _NOISE_DISCLOSURE_RE.search(title):
+            continue
+        disc_by_ent[row["entity_id"]].append(row)
+    compact_disclosures: list[dict[str, Any]] = []
+    for entity in data.universe:
+        ent_rows = disc_by_ent.get(entity, [])
+        ent_rows.sort(
+            key=lambda r: (
+                r["receipt"] in event_code_by_rcept,
+                any(kw in r["title"] for kw in _LINKED_FILING_KEYWORDS),
+                r["published_on"],
+                r["receipt"],
+            ),
+            reverse=True,
+        )
+        for row in ent_rows[:6]:
+            compact_disclosures.append({
+                "entity_id": row["entity_id"],
+                "date": row["published_on"].isoformat(),
+                "receipt": row["receipt"],
+                "title": row["title"],
+            })
+
     decision: dict[str, Any] = {
         "as_of": as_of.isoformat(),
         "initial_decision": initial_decision, "fee_per_side_pct": fee_pct,
         "single_stock_limit_pct": position_cap_pct,
+        "benchmark_context": bench_ctx,
         "market": market, "portfolio": portfolio,
-        "recent_disclosures": [
-            {"entity_id": row["entity_id"], "date": row["published_on"].isoformat(), "receipt": row["receipt"], "title": row["title"]}
-            for row in filings if row["entity_id"] in universe and row["published_on"] >= window_start
-        ],
+        "recent_disclosures": compact_disclosures,
     }
     if include_financials and data.financials:
         latest_fin: dict[str, dict[str, Any]] = {}
+        latest_shares: dict[str, tuple[date, int]] = {}
         for rec in data.financials:
             eid = str(rec.get("entity_id") or "")
             disc = _as_date(rec.get("disclosed_date"))
             if eid not in universe or disc is None or disc > as_of:
                 continue
+            sh = rec.get("shares_outstanding")
+            if sh and int(sh) > 0:
+                prev_sh = latest_shares.get(eid)
+                if prev_sh is None or disc >= prev_sh[0]:
+                    latest_shares[eid] = (disc, int(sh))
             prev = latest_fin.get(eid)
             if prev is None or (disc, rec.get("bsns_year", 0), rec.get("rcept_no", "")) >= (
                 _as_date(prev["disclosed_date"]) or date.min, prev["bsns_year"], prev["receipt"]
@@ -224,6 +403,7 @@ def build_decision_input(
                     "entity_id": eid,
                     "period": rec.get("period_label"),
                     "bsns_year": rec.get("bsns_year"),
+                    "reprt_code": rec.get("reprt_code"),
                     "fs_div": rec.get("fs_div"),
                     "disclosed_date": disc.isoformat(),
                     "receipt": rec.get("rcept_no"),
@@ -233,12 +413,53 @@ def build_decision_input(
                     "equity_eok": _eok(rec.get("equity_krw")),
                     "debt_ratio_pct": rec.get("debt_ratio_pct"),
                     "op_margin_pct": rec.get("op_margin_pct"),
+                    "roe_pct": rec.get("roe_pct"),
+                    "_net_krw": rec.get("net_income_krw"),
+                    "_equity_krw": rec.get("equity_krw"),
+                    "_eps_krw": rec.get("eps_krw"),
+                    "_bps_krw": rec.get("bps_krw"),
+                    "_dps_krw": rec.get("dps_krw"),
                 }
-        decision["financials"] = [latest_fin[eid] for eid in data.universe if eid in latest_fin]
+        quarter_scale = {"11013": 4.0, "11012": 2.0, "11014": 4.0 / 3.0, "11011": 1.0}
+        fin_rows: list[dict[str, Any]] = []
+        for eid in data.universe:
+            if eid not in latest_fin:
+                continue
+            item = dict(latest_fin[eid])
+            net_krw = item.pop("_net_krw", None)
+            eq_krw = item.pop("_equity_krw", None)
+            eps_krw = item.pop("_eps_krw", None)
+            bps_krw = item.pop("_bps_krw", None)
+            dps_krw = item.pop("_dps_krw", None)
+            rc = item.pop("reprt_code", None)
+            px = market_by_id.get(eid, {}).get("last_close_krw")
+            sh_pair = latest_shares.get(eid)
+            scale = quarter_scale.get(str(rc or "11011"), 1.0)
+            if px and px > 0:
+                if sh_pair:
+                    mcap = float(px) * sh_pair[1]
+                    item["market_cap_eok"] = _eok(mcap)
+                if bps_krw and bps_krw > 0:
+                    item["pbr"] = round(float(px) / float(bps_krw), 2)
+                elif sh_pair and eq_krw and eq_krw > 0:
+                    item["pbr"] = round(float(px) * sh_pair[1] / float(eq_krw), 2)
+                if eps_krw and eps_krw > 0:
+                    # 네이버 분기 EPS는 단독 분기치(×4), 연간 EPS는 연간치(×1)
+                    ann_eps = float(eps_krw) * (1.0 if str(rc) == "11011" else 4.0)
+                    item["per"] = round(float(px) / ann_eps, 2) if ann_eps > 0 else None
+                elif sh_pair and net_krw and net_krw > 0:
+                    ann_net = float(net_krw) * scale
+                    item["per"] = round(float(px) * sh_pair[1] / ann_net, 2) if ann_net > 0 else None
+                if dps_krw and dps_krw > 0 and str(rc) == "11011":
+                    item["div_yield_pct"] = round(float(dps_krw) / float(px) * 100.0, 2)
+            fin_rows.append(item)
+        decision["financials"] = fin_rows
     if not with_ontology:
         return decision
 
     by_type: dict[str, list[dict[str, Any]]] = {kind: [] for kind in RELATIONS}
+    # 방향성 고신호 연결 이벤트 탐색용 인접리스트: universe_target -> [(source_entity, relation_desc, edge_receipts, adverse_only)]
+    neighbors: dict[str, list[tuple[str, str, tuple[str, ...], bool]]] = defaultdict(list)
 
     def add(kind: str, left: str, right: str, receipts: tuple[str, ...], known_since: date, **fields: Any) -> None:
         if left == right or (left not in universe and right not in universe):
@@ -248,10 +469,49 @@ def build_decision_input(
             return
         published = max(known_since, *[day for day in proof_dates if day])
         if published <= as_of:
-            by_type[kind].append({
+            row_f: dict[str, Any] = {
                 "from": left, "to": right, "published_on": published.isoformat(),
                 "evidence": list(dict.fromkeys(receipts)), **fields,
-            })
+            }
+            l_name, l_type = _entity_label(data, left, latest_identities)
+            r_name, r_type = _entity_label(data, right, latest_identities)
+            if l_name:
+                row_f["from_name"] = l_name
+            if l_type and l_type != "ListedCompany":
+                row_f["from_type"] = l_type
+            if r_name:
+                row_f["to_name"] = r_name
+            if r_type and r_type != "ListedCompany":
+                row_f["to_type"] = r_type
+            by_type[kind].append(row_f)
+
+            ev_t = tuple(row_f["evidence"])
+            if kind == "equity":
+                stake = float(fields.get("stake_pct") or 0.0)
+                if stake >= 20.0:
+                    # 자회사(right) -> 지배 모회사(left): 전체 주요 이벤트 전이
+                    if left in universe:
+                        neighbors[left].append((right, f"자회사 지분 {stake:g}%", ev_t, False))
+                    # 모회사(left) -> 자회사(right): 중대 악재만 역전이
+                    if right in universe:
+                        neighbors[right].append((left, f"모회사 지분 {stake:g}%", ev_t, True))
+            elif kind in ("debt_guarantees", "money_loans", "collateral"):
+                # 단방향 신용 전이: 채무자/차입자(right) -> 보증인/대여자(left)
+                if left in universe:
+                    amt_s = f" {_eok(fields['amount_krw'])}억" if fields.get("amount_krw") else ""
+                    neighbors[left].append((right, f"{kind}{amt_s}", ev_t, False))
+            elif kind == "supply":
+                # 공급망 양방향 (거래처 <-> 공급사)
+                if left in universe:
+                    neighbors[left].append((right, "공급계약 거래처", ev_t, False))
+                if right in universe:
+                    neighbors[right].append((left, "공급계약 공급사", ev_t, False))
+            elif kind == "shared_executives":
+                # 상근 사내임원 겸직은 중대 악재 전이만 허용
+                if left in universe:
+                    neighbors[left].append((right, "상근임원 겸직", ev_t, True))
+                if right in universe:
+                    neighbors[right].append((left, "상근임원 겸직", ev_t, True))
 
     for holding in data.holdings:
         if holding.valid_from <= as_of and (holding.valid_to is None or as_of <= holding.valid_to):
@@ -260,6 +520,9 @@ def build_decision_input(
 
     executives: dict[str, dict[str, ExecutiveTenureEdge]] = defaultdict(dict)
     for tenure in data.tenures:
+        # 사외이사·감사 겸직 노이즈 차단: 등기 상근임원만 연결
+        if not tenure.is_registered or _OUTSIDE_EXEC_RE.search(tenure.role_title or ""):
+            continue
         if tenure.valid_from <= as_of and (tenure.valid_to is None or as_of <= tenure.valid_to):
             executives[tenure.person_key][tenure.entity_id] = tenure
     for tenures in executives.values():
@@ -283,31 +546,206 @@ def build_decision_input(
             add("supply", c.supplier.entity_id, c.buyer.entity_id, (c.rcept_no,), c.disclosed_from,
                 amount_krw=c.amount_krw, item=c.item)
 
-    # Keep the five newest facts of each type per universe company; persist counts for the full eligible graph.
+    # 중요도(지분율·금액·자기자본비율) + 최신성 기준으로 슬림화 (equity 3건, 그 외 4건)
+    per_kind_cap = {"equity": 3, "shared_executives": 3, "debt_guarantees": 4, "money_loans": 4, "supply": 4, "collateral": 4}
     relationship_summary = {}
     for kind, relations in by_type.items():
+        cap_k = per_kind_cap[kind]
         selected: dict[tuple, dict] = {}
-        newest = sorted(relations, key=lambda row: (row["published_on"], row["evidence"]), reverse=True)
+        ranked = sorted(relations, key=lambda row: _fact_priority(kind, row, universe, as_of), reverse=True)
         counts: dict[str, int] = defaultdict(int)
-        for row in newest:
+        for row in ranked:
             parties = {row["from"], row["to"]} & universe
-            if any(counts[entity] < 5 for entity in parties):
+            if any(counts[entity] < cap_k for entity in parties):
                 selected[(row["from"], row["to"], tuple(row["evidence"]))] = row
                 for entity in parties:
                     counts[entity] += 1
         relationship_summary[kind] = {"eligible_count": len(relations), "facts": list(selected.values())}
 
-    industries = {
-        row["entity_id"]: row for row in sorted(data.industries, key=lambda row: row["observed_on"])
-        if row["observed_on"] <= as_of
-    }
+    # 업종(KSIC 코드 + 한글 업종명) 및 동일 업종 피어 1개월 평균 수익률 산출
+    industries: dict[str, dict[str, Any]] = {}
+    for row in sorted(data.industries, key=lambda r: r.get("observed_on") or date.min):
+        obs = row.get("observed_on")
+        if obs is None or obs <= as_of:
+            industries[row["entity_id"]] = row
+
+    sector_rets: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for entity in data.universe:
+        ind = industries.get(entity)
+        r1m = market_by_id.get(entity, {}).get("return_1m_pct")
+        if ind and ind.get("induty_code") and r1m is not None:
+            sector_rets[str(ind["induty_code"])[:2]].append((entity, float(r1m)))
+
+    industry_rows: list[dict[str, Any]] = []
+    sector_peer_map: dict[str, float | None] = {}
+    for entity in data.universe:
+        if entity in industries:
+            ind = industries[entity]
+            code = str(ind["induty_code"])
+            peers = [val for eid, val in sector_rets.get(code[:2], []) if eid != entity]
+            peer_avg = round(sum(peers) / len(peers), 2) if peers else None
+            sector_peer_map[entity] = peer_avg
+            entry: dict[str, Any] = {
+                "entity_id": entity,
+                "induty_code": code,
+                "industry_name": ind.get("industry_name") or induty_code_to_name(code),
+            }
+            if ind.get("observed_on") is not None:
+                entry["observed_on"] = ind["observed_on"].isoformat()
+            if peer_avg is not None:
+                entry["sector_peer_1m_ret_pct"] = peer_avg
+            industry_rows.append(entry)
+        else:
+            industry_rows.append({"entity_id": entity, "induty_code": None})
+
+    # 2홉 방향성 핵심 지분(>=20%) 연결 확장: 펀드/투자조합 브리지 차단 + 지배구조(지주->중간지주->손자사, 공통모회사 중대악재)만 허용
+    children_20: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
+    parents_20: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
+    for h in data.holdings:
+        if h.stake_pct < 20.0 or h.valid_from > as_of or (h.valid_to is not None and as_of > h.valid_to):
+            continue
+        pdt = all_receipt_days.get(h.rcept_no) or _receipt_day(h.rcept_no)
+        if pdt is None or pdt > as_of:
+            continue
+        children_20[h.holder_entity_id].append((h.target_entity_id, h.stake_pct, h.rcept_no))
+        parents_20[h.target_entity_id].append((h.holder_entity_id, h.stake_pct, h.rcept_no))
+
+    for target in data.universe:
+        direct_nbs = {nb for nb, _, _, _ in neighbors.get(target, [])}
+        # 1) 지주(target) -> 중간지주(mid) -> 손자회사(sub): 손자회사 주요 이벤트 전이
+        for mid, s1, r1 in children_20.get(target, []):
+            mid_name, _ = _entity_label(data, mid, latest_identities)
+            if _FUND_BRIDGE_RE.search(mid_name or ""):
+                continue
+            for sub, s2, r2 in children_20.get(mid, []):
+                if sub != target and sub not in direct_nbs:
+                    direct_nbs.add(sub)
+                    neighbors[target].append((sub, f"2홉 손자회사({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), False))
+        # 2) 동일 지주사(mid) 아래 핵심 자매사(sib): 중대 악재(ADVERSE)만 전이 (펀드/조합 공동출자 차단)
+        for mid, s1, r1 in parents_20.get(target, []):
+            mid_name, _ = _entity_label(data, mid, latest_identities)
+            if _FUND_BRIDGE_RE.search(mid_name or ""):
+                continue
+            for sib, s2, r2 in children_20.get(mid, []):
+                if sib != target and sib not in direct_nbs:
+                    direct_nbs.add(sib)
+                    neighbors[target].append((sib, f"2홉 동일그룹({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), True))
+
+    # 1~2홉 연결 계열사·거래처의 고신호 공시 및 구조화 이벤트 전이(linked_events)
+    recent_ext_filings: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in filings:
+        if row["published_on"] < window_start:
+            continue
+        rno = row["receipt"]
+        title = row["title"]
+        if rno in event_code_by_rcept or (
+            not _NOISE_DISCLOSURE_RE.search(title) and any(kw in title for kw in _LINKED_FILING_KEYWORDS)
+        ):
+            recent_ext_filings[row["entity_id"]].append(row)
+
+    linked_events: list[dict[str, Any]] = []
+    seen_linked: set[tuple[str, str]] = set()
+    linked_count_by_target: dict[str, int] = defaultdict(int)
+    for target in data.universe:
+        t_name = market_by_id[target]["name"] or target
+        for nb_id, rel_tag, edge_ev, adverse_only in neighbors.get(target, []):
+            if nb_id == target:
+                continue
+            nb_filings = recent_ext_filings.get(nb_id, [])
+            if not nb_filings:
+                continue
+            nb_name, _ = _entity_label(data, nb_id, latest_identities)
+            for fl in nb_filings:
+                ev_code = event_code_by_rcept.get(fl["receipt"])
+                if adverse_only and ev_code not in _ADVERSE_EVENT_CODES:
+                    continue
+                key_le = (target, fl["receipt"])
+                if key_le in seen_linked:
+                    continue
+                seen_linked.add(key_le)
+                linked_count_by_target[target] += 1
+                linked_events.append({
+                    "target_entity_id": target,
+                    "target_name": t_name,
+                    "source_entity_id": nb_id,
+                    "source_name": nb_name or fl.get("company_name") or nb_id,
+                    "relation": rel_tag,
+                    "date": fl["published_on"].isoformat(),
+                    "event_code": ev_code,
+                    "title": fl["title"],
+                    "receipt": fl["receipt"],
+                    "edge_evidence": list(edge_ev),
+                })
+    # 외부 계열사 이벤트 > 구조화 악재/호재 이벤트 > 최신일 순으로 상위 30건 정선
+    linked_events.sort(
+        key=lambda r: (
+            r["source_entity_id"] not in universe,
+            r["event_code"] in _ADVERSE_EVENT_CODES,
+            r["event_code"] is not None,
+            r["date"],
+            r["receipt"],
+        ),
+        reverse=True,
+    )
+    linked_events = linked_events[:30]
+
+    # 종목별 핵심 온톨로지 집계 요약 (익명 대형수주 포함 최근 90일 수주 모멘텀 + 신용보증 합계)
+    order_window = as_of - timedelta(days=90)
+    orders_by_sup: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for od in data.supply_orders:
+        sup_id = str(od.get("supplier_entity_id") or "")
+        if sup_id not in universe:
+            continue
+        df = _as_date(od.get("disclosed_from"))
+        dt = _as_date(od.get("disclosed_to"))
+        if df is None or df > as_of or (dt is not None and as_of > dt):
+            continue
+        if df >= order_window:
+            orders_by_sup[sup_id].append(od)
+
+    credit_sum_eok: dict[str, float] = defaultdict(float)
+    credit_eq_pct: dict[str, float] = defaultdict(float)
+    for kind in ("debt_guarantees", "money_loans"):
+        for f in by_type[kind]:
+            if f["from"] in universe:
+                if f.get("amount_krw"):
+                    credit_sum_eok[f["from"]] += float(f["amount_krw"]) / 100_000_000
+                if f.get("equity_ratio_pct"):
+                    credit_eq_pct[f["from"]] += float(f["equity_ratio_pct"])
+
+    company_summaries: list[dict[str, Any]] = []
+    for entity in data.universe:
+        ord_list = orders_by_sup.get(entity, [])
+        c_eok = round(credit_sum_eok.get(entity, 0.0), 1)
+        c_pct = round(credit_eq_pct.get(entity, 0.0), 2)
+        le_cnt = linked_count_by_target.get(entity, 0)
+        if not (ord_list or c_eok > 0 or le_cnt > 0):
+            continue
+        summary: dict[str, Any] = {
+            "entity_id": entity,
+            "name": market_by_id[entity]["name"],
+            "industry_name": (industries[entity].get("industry_name") if entity in industries else None),
+            "sector_peer_1m_ret_pct": sector_peer_map.get(entity),
+            "linked_affiliate_events_count": le_cnt,
+        }
+        if c_eok > 0:
+            summary["active_credit_exposure_eok"] = c_eok
+            summary["active_credit_equity_ratio_sum_pct"] = c_pct
+        if ord_list:
+            ord_sorted = sorted(ord_list, key=lambda x: float(x.get("amount_krw") or 0), reverse=True)
+            total_ord_eok = round(sum(float(x.get("amount_krw") or 0) for x in ord_list) / 100_000_000, 1)
+            summary["recent_3m_supply_orders"] = {
+                "count": len(ord_list),
+                "total_eok": total_ord_eok,
+                "top_items": [str(x.get("item") or x.get("buyer_name") or "")[:40] for x in ord_sorted[:3]],
+                "evidence": list(dict.fromkeys(str(x["rcept_no"]) for x in ord_sorted[:5] if x.get("rcept_no"))),
+            }
+        company_summaries.append(summary)
+
     decision["ontology"] = {
         **relationship_summary,
-        "industry": [
-            {"entity_id": entity, "induty_code": industries[entity]["induty_code"],
-             "observed_on": industries[entity]["observed_on"].isoformat()}
-            if entity in industries else {"entity_id": entity, "induty_code": None}
-            for entity in data.universe
-        ],
+        "industry": industry_rows,
+        "linked_events": linked_events,
+        "company_summaries": company_summaries,
     }
     return decision
