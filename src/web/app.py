@@ -9,13 +9,24 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel, Field
 
 from eval.er_benchmark import run_er_benchmark
 from eval.factcheck_eval import run_factcheck_200_eval
 from eval.ontology_ablation import run_ontology_ablation
 from ontology.validator import load_ontology_schema
+from src.backtest.advisor import (
+    build_company_dossier,
+    build_universe_screener,
+    discover_simulations,
+    export_simulation_csv_bytes,
+    load_simulation_detail,
+    load_universe_ids,
+    render_recommendation_markdown,
+    run_recommendation,
+)
+from src.backtest.monthly_data import MonthlyData, load_monthly_data
 from src.config import load_settings
 from src.db_repo import LocalFileRepository
 from src.fixtures.realistic_5y_dataset import generate_realistic_5y_raw_dataset
@@ -27,6 +38,8 @@ INDEX_HTML = Path(__file__).with_name("index.html")
 app = FastAPI(title="DART 공시 관계 온톨로지 & 가상투자 대시보드")
 
 _EVAL_CACHE: dict[str, Any] | None = None
+_MONTHLY_DATA_CACHE: tuple[str, MonthlyData] | None = None
+_SCREENER_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 
 MATCH_GRADE_GUIDE = [
     {
@@ -73,6 +86,42 @@ class ApproveRequest(BaseModel):
     signal_id: str
     decision: DecisionType
     reason: str = "web_ui"
+
+
+class RecommendRequest(BaseModel):
+    as_of_date: str | None = None
+    capital_krw: int = Field(default=50_000_000, ge=1_000_000, le=10_000_000_000)
+    target_cash_pct: float = Field(default=20.0, ge=0.0, le=90.0)
+    pick_count: int = Field(default=5, ge=1, le=10)
+    live: bool = False
+
+
+def _get_monthly_data() -> MonthlyData:
+    global _MONTHLY_DATA_CACHE
+    root = _data_root()
+    key = str(root.resolve())
+    if _MONTHLY_DATA_CACHE is None or _MONTHLY_DATA_CACHE[0] != key:
+        uni_ids = load_universe_ids()
+        try:
+            data = load_monthly_data(root, date(2025, 10, 31), universe_entity_ids=uni_ids)
+        except ValueError:
+            data = load_monthly_data(root, date.today(), universe_entity_ids=None)
+        _MONTHLY_DATA_CACHE = (key, data)
+        _SCREENER_CACHE.clear()
+    return _MONTHLY_DATA_CACHE[1]
+
+
+def _resolve_as_of(data: MonthlyData, as_of_date: str | None) -> date:
+    if not as_of_date:
+        return max(data.index)
+    try:
+        dt = date.fromisoformat(as_of_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"잘못된 날짜 형식: {as_of_date}") from exc
+    min_d, max_d = min(data.index), max(data.index)
+    if dt < min_d:
+        raise HTTPException(status_code=400, detail=f"기준일은 {min_d.isoformat()} 이후여야 합니다.")
+    return min(dt, max_d)
 
 
 def _data_root() -> Path:
@@ -248,10 +297,10 @@ def api_overview() -> dict[str, Any]:
 
     latest_snap = asdict(snapshots[-1]) if snapshots else None
     schema = load_ontology_schema()
+    latest_price_dt = str(gold_prices["trade_date"].max())[:10] if not gold_prices.empty else None
     default_as_of = (
-        latest_snap["trade_date"]
-        if latest_snap
-        else (max((ev.disclosed_date for ev in events), default=date.today()).isoformat())
+        latest_price_dt
+        or (latest_snap["trade_date"] if latest_snap else max((ev.disclosed_date for ev in events), default=date.today()).isoformat())
     )
 
     return {
@@ -667,3 +716,86 @@ def api_graph(
 def api_approve(req: ApproveRequest) -> dict[str, Any]:
     s = load_settings(persist_salt=False)
     return submit_cli_approval(s, req.signal_id, req.decision, reason=req.reason)
+
+
+@app.get("/api/screener")
+def api_screener(as_of_date: str | None = Query(default=None)) -> dict[str, Any]:
+    """KOSPI 50 온톨로지 인텔리전스 스크리너(PIT 시세·재무·업종/계열사 모멘텀·수주·보증·연결이벤트)."""
+    _seed_simulation_if_needed(force=False)
+    try:
+        data = _get_monthly_data()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"시세·온톨로지 데이터 로드 실패: {exc}") from exc
+    as_of = _resolve_as_of(data, as_of_date)
+    cache_key = (str(_data_root().resolve()), as_of.isoformat())
+    if cache_key not in _SCREENER_CACHE:
+        res = build_universe_screener(data, as_of)
+        res.pop("_payload", None)
+        _SCREENER_CACHE[cache_key] = res
+    return _SCREENER_CACHE[cache_key]
+
+
+@app.get("/api/company/{entity_id}/dossier")
+def api_company_dossier(entity_id: str, as_of_date: str | None = Query(default=None)) -> dict[str, Any]:
+    """단일 기업의 PIT 재무·추세·수주·외부/종속 보증·연결이벤트 도시에."""
+    _seed_simulation_if_needed(force=False)
+    try:
+        data = _get_monthly_data()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"데이터 로드 실패: {exc}") from exc
+    as_of = _resolve_as_of(data, as_of_date)
+    dossier = build_company_dossier(data, entity_id, as_of)
+    if dossier is None:
+        return {"entity_id": entity_id, "as_of": as_of.isoformat(), "available": False}
+    return {"available": True, **dossier}
+
+
+@app.post("/api/recommend")
+def api_recommend(req: RecommendRequest) -> dict[str, Any]:
+    """2단계(Base Top-10 → Ontology 그래프 리랭킹) 실전 포트폴리오 추천 실행."""
+    _seed_simulation_if_needed(force=False)
+    try:
+        data = _get_monthly_data()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"데이터 로드 실패: {exc}") from exc
+    as_of = _resolve_as_of(data, req.as_of_date)
+    try:
+        rec = run_recommendation(
+            data, as_of,
+            capital_krw=req.capital_krw,
+            target_cash_pct=req.target_cash_pct,
+            pick_count=req.pick_count,
+            live=req.live,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    rec["markdown"] = render_recommendation_markdown(rec)
+    return rec
+
+
+@app.get("/api/simulations")
+def api_simulations(sim_id: str | None = Query(default=None)) -> dict[str, Any]:
+    """저장된 워크포워드 시뮬레이션 목록 및 선택된 실험의 상세 데이터."""
+    root = _data_root()
+    catalog = discover_simulations(root)
+    if not catalog:
+        return {"catalog": [], "selected": None}
+    target_id = sim_id or catalog[0]["sim_id"]
+    detail = load_simulation_detail(root, target_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"시뮬레이션을 찾을 수 없습니다: {target_id}")
+    return {"catalog": catalog, "selected": detail}
+
+
+@app.get("/api/simulations/{sim_id}/csv/{arm}")
+def api_simulation_csv(sim_id: str, arm: str) -> Response:
+    """엑셀 호환 UTF-8 BOM 거래내역 CSV 다운로드."""
+    raw = export_simulation_csv_bytes(_data_root(), sim_id, arm)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="CSV를 생성할 수 없습니다.")
+    safe_id = Path(sim_id).name
+    return Response(
+        content=raw,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_id}_{arm}_trades.csv"'},
+    )

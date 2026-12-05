@@ -184,6 +184,43 @@
     .bar-fill { height: 100%; border-radius: 999px; background: #5268dc; }
     .fact-grid { display: grid; gap: 10px; }
     .fact-grid > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .controls-wide { display: grid; grid-template-columns: minmax(135px, .85fr) minmax(130px, .9fr) minmax(95px, .6fr) minmax(80px, .5fr) auto auto; gap: 10px; align-items: end; }
+    .controls-sim { display: grid; grid-template-columns: minmax(260px, 1fr) auto auto; gap: 10px; align-items: end; }
+    .controls-filter { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 18px; border-top: 1px solid var(--border); background: #fafbfe; }
+    .controls-filter input, .controls-filter select { width: auto; min-width: 150px; min-height: 34px; padding: 5px 10px; font-size: 13px; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 650; background: #f2f5fb; color: #364765; border: 1px solid var(--border); }
+    .pill.pos { background: var(--green-soft); color: var(--green); border-color: #bfe6d3; }
+    .pill.neg { background: var(--red-soft); color: var(--red); border-color: #f4ccd4; }
+    .pill.neu { background: var(--accent-soft); color: #3245ad; border-color: #d3dcff; }
+    .swap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0 18px 16px; }
+    .swap-col { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: #fbfcff; }
+    .swap-col.promote { border-color: #bfe6d3; background: #f5fcf8; }
+    .swap-col.demote { border-color: #f3cdd5; background: #fff8f9; }
+    .swap-item { padding: 8px 0; border-top: 1px solid #e9edf5; }
+    .swap-item:first-of-type { border-top: 0; padding-top: 4px; }
+    .sim-chart { display: block; width: 100%; height: 270px; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 18px 0; font-size: 12px; color: var(--muted); }
+    .chart-legend span { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; color: var(--text); }
+    .line-swatch { display: inline-block; width: 18px; height: 3px; border-radius: 2px; background: var(--swatch); }
+    .dossier-box { margin: 10px 0 4px; padding: 10px 11px; border-radius: 8px; background: #f6f8fd; border: 1px solid var(--border); font-size: 12px; }
+    .dossier-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-top: 6px; }
+    .dossier-grid div { display: flex; justify-content: space-between; gap: 6px; }
+    .clickable-row { cursor: pointer; }
+    .clickable-row:hover { background: #f2f5ff !important; }
+    .pos-txt { color: var(--green); font-weight: 700; }
+    .neg-txt { color: var(--red); font-weight: 700; }
+    .seg-tabs { display: inline-flex; gap: 4px; background: #eef2f8; padding: 3px; border-radius: 7px; }
+    .seg-btn { padding: 4px 10px; border: 0; border-radius: 5px; background: transparent; font-size: 12px; font-weight: 700; color: var(--muted); }
+    .seg-btn.active { background: #fff; color: var(--text); box-shadow: 0 1px 2px #16254414; }
+    .feed-list { display: grid; gap: 8px; padding: 0 18px 16px; max-height: 310px; overflow-y: auto; scrollbar-width: thin; }
+    .feed-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: #fcfdff; }
+    .action-alt { width: auto; min-height: 38px; padding: 7px 14px; border: 1px solid #2b408c; border-radius: 7px; background: var(--navy); color: #fff; font-weight: 700; white-space: nowrap; }
+    .action-alt:hover { background: #263b69; }
+    @media (max-width: 1110px) {
+      .controls-wide { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .swap-grid { grid-template-columns: 1fr; }
+    }
     @media (max-width: 1110px) {
       .app-shell { grid-template-columns: 172px minmax(0, 1fr); }
       .content { padding-inline: 20px; }
@@ -196,8 +233,9 @@
     @media (max-width: 740px) {
       .app-shell { display: block; }
       .sidebar { position: static; height: auto; gap: 9px; padding: 12px 12px 8px; }
-      .tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 2px; }
-      .tab-btn { flex-direction: column; justify-content: center; padding: 6px 2px; gap: 4px; font-size: 11px; }
+      .tabs { display: flex; overflow-x: auto; gap: 4px; padding: 2px; scrollbar-width: none; }
+      .tab-btn { flex: 0 0 auto; flex-direction: column; justify-content: center; padding: 6px 8px; gap: 4px; font-size: 11px; }
+      .controls-wide, .controls-sim { grid-template-columns: 1fr; }
       .tab-btn .icon { width: 15px; height: 15px; }
       .sidebar-foot { display: none; }
       .topbar { min-height: 40px; padding: 7px 14px; }
@@ -222,7 +260,15 @@
     </div>
 
     <nav class="tabs" aria-label="주 메뉴">
-      <button type="button" class="tab-btn active" data-tab="tab-graph" aria-controls="tab-graph" aria-current="page">
+      <button type="button" class="tab-btn active" data-tab="tab-advisor" aria-controls="tab-advisor" aria-current="page">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 7v6c0 5 3.5 7.5 8 9 4.5-1.5 8-4 8-9V7l-8-4Z"/><path d="m9.5 12.2 1.8 1.8 3.6-4"/></svg>
+        AI 투자 추천
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-sim" aria-controls="tab-sim">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19h18M5 15l4-5 4 3 6-8"/><circle cx="19" cy="5" r="1.5"/></svg>
+        실전 백테스트
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-graph" aria-controls="tab-graph">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 12h4m0 0V6h4m-4 6v6h4"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="3.5" width="5" height="5" rx="1"/><rect x="16" y="15.5" width="5" height="5" rx="1"/></svg>
         기업 관계
       </button>
@@ -236,7 +282,7 @@
       </button>
       <button type="button" class="tab-btn" data-tab="tab-eval" aria-controls="tab-eval">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h16m-13-5 4-4 3 2 5-6"/><path d="M16 7h3v3"/></svg>
-        백테스트
+        규칙·평가
       </button>
       <button type="button" class="tab-btn" data-tab="tab-pipeline" aria-controls="tab-pipeline">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
@@ -244,13 +290,150 @@
       </button>
     </nav>
 
-    <div class="sidebar-foot">OpenDART · KRX</div>
+    <div class="sidebar-foot">OpenDART · KRX · Ontology v4.1</div>
   </aside>
 
   <div class="workspace">
     <header class="topbar"><div id="modeBanner" class="data-status" role="status">데이터 로딩 중</div></header>
     <main class="content">
-      <section class="panel" id="tab-graph" aria-labelledby="graphTitle">
+      <section class="panel" id="tab-advisor" aria-labelledby="advisorTitle">
+        <div class="page-head">
+          <div>
+            <h1 id="advisorTitle">AI 온톨로지 투자 추천 &amp; 스크리너</h1>
+            <p>1단계 추세·재무 Base Top-10 선별 → 2단계 12KB 기업관계 온톨로지 감사(자본희석·외부보증 지뢰 제거 &amp; 신선 수주·자회사 호재 승격)</p>
+          </div>
+          <div id="marketRegimePills" class="pill-row"></div>
+        </div>
+
+        <div class="card controls-card">
+          <form id="advisorForm" class="controls-wide">
+            <div class="field"><label for="advisorDate">기준일 (PIT 컷오프)</label><input id="advisorDate" type="date" required /></div>
+            <div class="field"><label for="advisorCapital">투자 자본금 (원)</label><input id="advisorCapital" type="number" min="1000000" step="1000000" value="50000000" required /></div>
+            <div class="field"><label for="advisorCash">목표 현금 (%)</label><input id="advisorCash" type="number" min="0" max="80" step="5" value="20" required /></div>
+            <div class="field"><label for="advisorTopK">편입 종목</label><select id="advisorTopK"><option value="3">3종목</option><option value="5" selected>5종목</option><option value="7">7종목</option></select></div>
+            <button type="button" class="action" id="btnRecFast">온톨로지 즉시 진단</button>
+            <button type="button" class="action-alt" id="btnRecLive">실시간 AI 리랭킹 (GPT)</button>
+          </form>
+          <div id="advisorStatus" class="muted" style="margin-top:8px" role="status"></div>
+        </div>
+
+        <div class="metrics" id="recMetrics"></div>
+
+        <div class="card" id="recResultCard">
+          <div class="card-head">
+            <div><h2 id="recCardTitle">최종 추천 포트폴리오</h2><span class="muted" id="recCardMeta"></span></div>
+            <span class="badge b-blue" id="recModeBadge">2단계 리랭커</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">순위</th><th scope="col">종목</th><th scope="col">상태</th><th scope="col">종가</th><th scope="col">배정 주수·금액</th><th scope="col">추세·재무</th><th scope="col">온톨로지 감사 근거</th></tr></thead>
+              <tbody id="recTableBody"><tr><td class="empty" colspan="7">추천 포트폴리오를 계산 중입니다...</td></tr></tbody>
+            </table>
+          </div>
+          <div id="recSwapsBox" class="swap-grid" hidden></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>계열사·공급망 연결 이벤트 피드</h2><span class="muted">자회사 자본희석·신용 악재(RISK) 및 수주·주주환원 호재(POSITIVE) 실시간 전이</span></div>
+            <div class="seg-tabs" id="feedFilterTabs">
+              <button type="button" class="seg-btn active" data-feed="ALL">전체</button>
+              <button type="button" class="seg-btn" data-feed="RISK">RISK 악재</button>
+              <button type="button" class="seg-btn" data-feed="POSITIVE">POSITIVE 호재</button>
+            </div>
+          </div>
+          <div id="linkedEventsFeed" class="feed-list"><p class="empty">연결 이벤트 로딩 중...</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>KOSPI 50 온톨로지 인텔리전스 스크리너</h2><span class="muted" id="screenerMeta">행을 클릭하면 해당 기업의 관계 그래프로 바로 이동합니다</span></div>
+          </div>
+          <div class="controls-filter">
+            <input id="screenerSearch" type="search" placeholder="종목명·코드 검색" />
+            <select id="screenerIndustry"><option value="">전체 업종</option></select>
+            <select id="screenerSort">
+              <option value="total_score">종합 점수순</option>
+              <option value="base_score">기본 추세·재무순</option>
+              <option value="onto_delta">온톨로지 보정순</option>
+              <option value="return_1m_pct">1개월 수익률순</option>
+              <option value="orders_to_annual_rev_pct">수주/연매출%순</option>
+              <option value="external_credit_eq_pct">외부 우발채무순</option>
+              <option value="pbr">저PBR순</option>
+            </select>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">종목 (업종)</th><th scope="col">종가 · 1M / 3M</th><th scope="col">업종 · 계열 대비</th><th scope="col">PER · PBR · ROE</th><th scope="col">3M 수주 (매출%)</th><th scope="col">보증 (외부 / 종속)</th><th scope="col">온톨로지 시그널</th><th scope="col">점수</th></tr></thead>
+              <tbody id="screenerBody"><tr><td class="empty" colspan="8">스크리너 데이터 로딩 중...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-sim" aria-labelledby="simTitle" hidden>
+        <div class="page-head">
+          <div><h1 id="simTitle">실전 워크포워드 백테스트</h1><p id="simSubtitle">저장된 KOSPI 50 실전 LLM 시뮬레이션(1년 풀사이클 · 6개월 폭락장 · 2단계 리랭커) 비교 분석</p></div>
+        </div>
+
+        <div class="card controls-card">
+          <div class="controls-sim" style="grid-template-columns:minmax(260px,1fr) auto auto auto">
+            <div class="field"><label for="simSelect">실험 선택</label><select id="simSelect"></select></div>
+            <a id="btnCsvOnt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">Ontology CSV ↓</a>
+            <a id="btnCsvTxt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#" hidden>관계 평문 CSV ↓</a>
+            <a id="btnCsvNo" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">No-Ontology CSV ↓</a>
+          </div>
+        </div>
+
+        <div class="metrics" id="simArmCards"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>일별 누적 수익률 추이 (%)</h2><span class="muted" id="simMetaNote"></span></div>
+          </div>
+          <div class="chart-legend" id="simChartLegend"></div>
+          <div class="padded" style="padding-top:6px"><svg id="simChartSvg" class="sim-chart" viewBox="0 0 960 270" role="img" aria-label="4전략 누적 수익률 곡선"></svg></div>
+        </div>
+
+        <div class="card" id="simSwapsCard" hidden>
+          <div class="card-head"><div><h2>온톨로지 월별 교체 인과 감사</h2><span class="muted">동일 현금 비중에서 온톨로지가 승격·강등한 종목과 다음 구간 수익률 차이</span></div></div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">결정일</th><th scope="col">승격 / 편입 (+)</th><th scope="col">강등 / 제외 (−)</th><th scope="col">다음 구간 격차</th></tr></thead>
+              <tbody id="simSwapsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>전체 거래 종목 손익 요약 (전량매도 0주 포함)</h2><span class="muted">실현손익 + 미청산 평가손익 통합 집계</span></div>
+            <div class="seg-tabs" id="simPnlTabs">
+              <button type="button" class="seg-btn active" data-pnl-arm="ontology">Ontology GPT</button>
+              <button type="button" class="seg-btn" id="btnPnlTxt" data-pnl-arm="relation_text" hidden>관계 사실 평문 GPT</button>
+              <button type="button" class="seg-btn" data-pnl-arm="no_ontology">No-Ontology GPT</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">종목</th><th scope="col">최종 보유 (매수/매도)</th><th scope="col">평균 매수가</th><th scope="col">평가금액</th><th scope="col">실현손익</th><th scope="col">총손익 (수익률)</th></tr></thead>
+              <tbody id="simPnlBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>회차별 보유 및 다음 구간 수익률</h2></div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr></thead>
+              <tbody id="simRoundsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-graph" aria-labelledby="graphTitle" hidden>
         <div class="page-head">
           <h1 id="graphTitle">기업 관계 탐색</h1>
         </div>
@@ -404,6 +587,12 @@ let selectedNodeId;
 let graphRequest = 0;
 let edgeFilter = "ALL";
 let view = { x: 0, y: 0, scale: 1 };
+let screenerData = null;
+let feedFilter = "ALL";
+let simCatalog = [];
+let simDetail = null;
+let simPnlArm = "ontology";
+let dossierReqId = 0;
 
 const byId = id => document.getElementById(id);
 const EDGE_STYLES = {
@@ -508,7 +697,8 @@ async function loadOverview({ initial = false } = {}) {
     ` : "";
     renderCompanyOptions();
     if (overview.watch_presets?.length) byId("entitySelect").value = overview.watch_presets[0].entity_id;
-    await loadGraph();
+    byId("advisorDate").value = overview.default_as_of_date;
+    await Promise.allSettled([loadGraph(), loadAdvisorTab({ autoRec: true }), loadSimulations()]);
   }
 }
 
@@ -748,6 +938,7 @@ function showNodeDetail(node) {
       ${node.stock_code ? `<code>${safe(node.stock_code)}</code>` : "종목코드 없음"}
       ${node.industry_name ? `<span>· ${safe(node.industry_name)}</span>` : ""}
     </div>
+    <div id="nodeDossierSlot"></div>
     <div class="evidence-list">
       ${edges.map(edge => {
         const other = nodes.get(edge.source === node.id ? edge.target : edge.source);
@@ -777,6 +968,39 @@ function showNodeDetail(node) {
     </div>
     ${!node.is_focus ? `<button class="ghost" type="button" data-company="${safe(node.id)}">이 기업 조회 →</button>` : ""}
   `;
+  loadNodeDossier(node.id, graph.as_of_date);
+}
+
+async function loadNodeDossier(entityId, asOfDate) {
+  const reqId = ++dossierReqId;
+  const slot = byId("nodeDossierSlot");
+  if (!slot) return;
+  try {
+    const resp = await fetch(`/api/company/${encodeURIComponent(entityId)}/dossier?as_of_date=${encodeURIComponent(asOfDate || "")}`);
+    if (!resp.ok) return;
+    const d = await resp.json();
+    if (reqId !== dossierReqId || !d.available) return;
+    const flags = (d.onto_flags || []).map(f =>
+      `<span class="badge ${f.tone === "risk" ? "b-miss" : f.tone === "positive" ? "b-ok" : ""}">${safe(f.label)}</span>`
+    ).join(" ");
+    slot.innerHTML = `
+      <div class="dossier-box">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>PIT 온톨로지 진단 (${safe(d.as_of)})</strong>
+          <span class="badge b-blue num">총점 ${Number(d.total_score).toFixed(1)}</span>
+        </div>
+        <div class="dossier-grid">
+          <div><span class="muted">종가</span><strong class="num">${d.last_close_krw ? `${number(d.last_close_krw)}원` : "—"}</strong></div>
+          <div><span class="muted">1M / 3M</span><strong class="num">${signed(d.return_1m_pct)} / ${signed(d.return_3m_pct)}</strong></div>
+          <div><span class="muted">PER / PBR</span><strong class="num">${d.per ?? "—"} / ${d.pbr ?? "—"}</strong></div>
+          <div><span class="muted">ROE / OPM</span><strong class="num">${d.roe_pct != null ? `${d.roe_pct}%` : "—"} / ${d.op_margin_pct != null ? `${d.op_margin_pct}%` : "—"}</strong></div>
+          <div><span class="muted">업종대비</span><strong class="num">${signed(d.rel_vs_sector_1m_pct, "%p")}</strong></div>
+          <div><span class="muted">외부보증</span><strong class="num">${d.external_credit_eq_pct ? `${d.external_credit_eq_pct.toFixed(1)}%` : "0%"}</strong></div>
+        </div>
+        ${flags ? `<div class="inline-list" style="margin-top:6px">${flags}</div>` : ""}
+      </div>
+    `;
+  } catch { /* 비유니버스 기업은 무시 */ }
 }
 
 function updateTransform() {
@@ -1064,6 +1288,406 @@ function renderBacktest() {
     <div><dt>정상 경보 보존율</dt><dd class="num">${fc.clean_preservation_pct.toFixed(1)}%</dd></div>
   `;
 }
+
+function openCompanyGraph(entityId, asOfDate) {
+  if (asOfDate) byId("asOfInput").value = asOfDate;
+  selectTab("tab-graph");
+  focusCompany(entityId);
+  window.scrollTo(0, 0);
+}
+
+const clsSign = val => val == null ? "" : (Number(val) > 0 ? "pos-txt" : Number(val) < 0 ? "neg-txt" : "");
+
+async function loadAdvisorTab({ autoRec = false } = {}) {
+  const dt = byId("advisorDate").value;
+  const q = dt ? `?as_of_date=${encodeURIComponent(dt)}` : "";
+  try {
+    const resp = await fetch(`/api/screener${q}`);
+    if (!resp.ok) throw new Error("screener");
+    screenerData = await resp.json();
+  } catch {
+    byId("screenerBody").innerHTML = emptyRow(8, "스크리너 데이터를 불러오지 못했습니다.");
+    return;
+  }
+  byId("advisorDate").value = screenerData.as_of;
+  if (screenerData.date_min) byId("advisorDate").min = screenerData.date_min;
+  if (screenerData.date_max) byId("advisorDate").max = screenerData.date_max;
+
+  const bc = screenerData.benchmark_context || {};
+  byId("marketRegimePills").innerHTML = [
+    `<span class="pill neu">KOSPI ${bc.kospi_close ? number(bc.kospi_close) : "—"}</span>`,
+    `<span class="pill ${(bc.kospi_return_1m_pct || 0) >= 0 ? "pos" : "neg"}">1M ${signed(bc.kospi_return_1m_pct)}</span>`,
+    `<span class="pill ${(bc.kospi_return_3m_pct || 0) >= 0 ? "pos" : "neg"}">3M ${signed(bc.kospi_return_3m_pct)}</span>`,
+    `<span class="pill">20D 변동성 ${bc.kospi_vol_20d_annualized_pct != null ? `${bc.kospi_vol_20d_annualized_pct}%` : "—"}</span>`,
+  ].join("");
+
+  const inds = [...new Set((screenerData.stocks || []).map(s => s.industry_name).filter(Boolean))].sort();
+  const prevInd = byId("screenerIndustry").value;
+  byId("screenerIndustry").replaceChildren(
+    new Option(`전체 업종 (${inds.length})`, ""),
+    ...inds.map(ind => new Option(ind, ind)),
+  );
+  if (inds.includes(prevInd)) byId("screenerIndustry").value = prevInd;
+
+  renderLinkedFeed();
+  renderScreenerTable();
+  if (autoRec) await runAdvisorRecommend(false);
+}
+
+function renderLinkedFeed() {
+  const box = byId("linkedEventsFeed");
+  const all = screenerData?.linked_events || [];
+  const items = feedFilter === "ALL" ? all : all.filter(x => x.signal === feedFilter);
+  if (!items.length) {
+    box.innerHTML = '<p class="empty">표시할 연결 계열사 이벤트가 없습니다.</p>';
+    return;
+  }
+  box.innerHTML = items.map(ev => {
+    const tone = ev.signal === "RISK" ? "b-miss" : ev.signal === "POSITIVE" ? "b-ok" : "";
+    return `
+      <div class="feed-item">
+        <div class="stack">
+          <div class="inline-list">
+            <span class="badge ${tone}">${safe(ev.signal)}</span>
+            <strong>${safe(ev.target_name)}</strong>
+            <span class="muted">← ${safe(ev.source_name)} (${safe(ev.relation)})</span>
+          </div>
+          <div>${safe(ev.title)}</div>
+          <div class="muted">${safe(ev.date)} · ${sourceLink(ev.receipt)}</div>
+        </div>
+        <button type="button" class="mini" data-jump-graph="${safe(ev.target_entity_id)}">관계 그래프 →</button>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderScreenerTable() {
+  if (!screenerData) return;
+  const q = byId("screenerSearch").value.trim().toLowerCase();
+  const ind = byId("screenerIndustry").value;
+  const sortBy = byId("screenerSort").value;
+  const asc = sortBy === "pbr";
+
+  const rows = (screenerData.stocks || []).filter(r => {
+    if (ind && r.industry_name !== ind) return false;
+    if (q && !r.name.toLowerCase().includes(q) && !(r.stock_code || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+  rows.sort((a, b) => {
+    const av = a[sortBy], bv = b[sortBy];
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    return asc ? av - bv : bv - av;
+  });
+
+  byId("screenerMeta").textContent = `${rows.length}/${screenerData.universe_count}종목 · 기준일 ${screenerData.as_of} · 행 클릭 시 관계 그래프 이동`;
+  byId("screenerBody").innerHTML = rows.map(r => {
+    const ordTxt = r.orders_to_annual_rev_pct != null
+      ? `<strong>${number(r.orders_3m_eok)}억</strong><div class="muted">매출 ${r.orders_to_annual_rev_pct}% · 30D ${number(r.orders_fresh_30d_eok)}억</div>`
+      : '<span class="muted">—</span>';
+    const credTxt = (r.external_credit_eq_pct > 0 || r.subsidiary_credit_eq_pct > 0)
+      ? `<span class="${r.external_credit_eq_pct >= 15 ? "neg-txt" : ""}">외부 ${r.external_credit_eq_pct.toFixed(1)}%</span><div class="muted">종속 ${r.subsidiary_credit_eq_pct.toFixed(1)}%</div>`
+      : '<span class="muted">무결</span>';
+    const flags = (r.onto_flags || []).map(f =>
+      `<span class="badge ${f.tone === "risk" ? "b-miss" : f.tone === "positive" ? "b-ok" : ""}">${safe(f.label)}</span>`
+    ).join(" ") || '<span class="muted">—</span>';
+    return `
+      <tr class="clickable-row" data-jump-graph="${safe(r.entity_id)}">
+        <td class="stack"><strong>${safe(r.name)}</strong><div class="muted">${safe(r.stock_code)} · ${safe(r.industry_name || "—")}</div></td>
+        <td class="num stack"><strong>${r.last_close_krw ? `${number(r.last_close_krw)}원` : "—"}</strong><div><span class="${clsSign(r.return_1m_pct)}">${signed(r.return_1m_pct)}</span> / <span class="${clsSign(r.return_3m_pct)}">${signed(r.return_3m_pct)}</span></div></td>
+        <td class="num stack"><div>업종 <span class="${clsSign(r.rel_vs_sector_1m_pct)}">${signed(r.rel_vs_sector_1m_pct, "%p")}</span></div><div class="muted">계열 ${r.affiliate_peer_1m_ret_pct != null ? signed(r.affiliate_peer_1m_ret_pct) : "—"}</div></td>
+        <td class="num stack"><div>PER ${r.per ?? "—"} · PBR ${r.pbr ?? "—"}</div><div class="muted">ROE ${r.roe_pct != null ? `${r.roe_pct}%` : "—"} · OPM ${r.op_margin_pct != null ? `${r.op_margin_pct}%` : "—"}</div></td>
+        <td class="num stack">${ordTxt}</td>
+        <td class="num stack">${credTxt}</td>
+        <td><div class="inline-list">${flags}</div></td>
+        <td class="num stack"><strong>${Number(r.total_score).toFixed(1)}</strong><div class="muted">${Number(r.base_score).toFixed(1)} (${r.onto_delta >= 0 ? "+" : ""}${Number(r.onto_delta).toFixed(0)})</div></td>
+      </tr>
+    `;
+  }).join("") || emptyRow(8, "조건에 맞는 종목이 없습니다.");
+}
+
+async function runAdvisorRecommend(live) {
+  const btnFast = byId("btnRecFast"), btnLive = byId("btnRecLive"), st = byId("advisorStatus");
+  btnFast.disabled = true; btnLive.disabled = true;
+  st.classList.remove("feedback");
+  st.textContent = live
+    ? "실시간 AI 2단계 리랭킹 실행 중 (1단계 62KB Base Top-10 → 2단계 12KB 온톨로지 그래프 감사, 약 15~30초)..."
+    : "온톨로지 규칙 기반 2단계 진단 계산 중...";
+  try {
+    const body = {
+      as_of_date: byId("advisorDate").value || null,
+      capital_krw: Number(byId("advisorCapital").value) || 50000000,
+      target_cash_pct: Number(byId("advisorCash").value) || 20,
+      pick_count: Number(byId("advisorTopK").value) || 5,
+      live: Boolean(live),
+    };
+    const resp = await fetch("/api/recommend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err.detail || "추천 실행 실패");
+    }
+    const rec = await resp.json();
+    renderRecommendation(rec);
+    st.textContent = `${rec.as_of} 기준 ${rec.mode === "live_gpt_2stage" ? `실시간 AI(${rec.model})` : "즉시 규칙"} 2단계 진단 완료`;
+  } catch (err) {
+    st.classList.add("feedback");
+    st.textContent = `오류: ${err.message}`;
+  } finally {
+    btnFast.disabled = false; btnLive.disabled = false;
+  }
+}
+
+function renderRecommendation(rec) {
+  const a = rec.allocation;
+  const swapCnt = (rec.swaps?.promoted?.length || 0) + (rec.swaps?.demoted?.length || 0);
+  byId("recMetrics").innerHTML = metrics([
+    ["주식 배정 금액", `${number(a.invested_krw)}원`, `총 자본 ${number(a.capital_krw)}원`, true],
+    ["잔여 현금", `${number(a.cash_remaining_krw)}원`, `실측 현금비중 ${a.cash_ratio_pct.toFixed(1)}%`],
+    ["편입 종목 수", `${rec.final_picks.length}종목`, `예상 편도 수수료 ${number(a.estimated_fee_krw)}원`],
+    ["온톨로지 감사 교체", `${rec.swaps.promoted.length}건`, swapCnt ? `승격 ${rec.swaps.promoted.length} · 강등 ${rec.swaps.demoted.length}` : "원안 Top-K 그대로 유지"],
+  ]);
+  byId("recModeBadge").textContent = rec.mode === "live_gpt_2stage" ? `실시간 AI · ${rec.model}` : "즉시 규칙 · 2단계 리랭커";
+  byId("recCardMeta").textContent = `기준일 ${rec.as_of} · 클릭 시 기업관계 그래프로 이동`;
+
+  byId("recTableBody").innerHTML = (rec.final_picks || []).map(p => {
+    const isProm = p.status === "PROMOTED";
+    const evLinks = (p.cited_evidence || []).filter(r => /^\d{14}$/.test(r)).slice(0, 3).map(sourceLink).join(" ");
+    return `
+      <tr>
+        <td class="num"><strong>#${p.final_rank}</strong></td>
+        <td class="stack"><strong>${safe(p.name)}</strong><div class="muted">${safe(p.stock_code)} · ${safe(p.industry_name || "")}</div></td>
+        <td><span class="badge ${isProm ? "b-ok" : "b-blue"}">${isProm ? `승격 #${p.base_rank}→#${p.final_rank}` : `유지 #${p.base_rank}`}</span></td>
+        <td class="num">${number(p.last_close_krw)}원</td>
+        <td class="num stack"><strong>${number(p.shares)}주 · ${number(p.allocated_krw)}원</strong><div class="muted">비중 ${p.weight_pct.toFixed(1)}%</div></td>
+        <td class="num stack"><div>1M <span class="${clsSign(p.return_1m_pct)}">${signed(p.return_1m_pct)}</span> · 3M <span class="${clsSign(p.return_3m_pct)}">${signed(p.return_3m_pct)}</span></div><div class="muted">PER ${p.per ?? "—"} · PBR ${p.pbr ?? "—"}</div></td>
+        <td class="stack">
+          <div class="path-text">${safe(p.rationale)}</div>
+          <div class="inline-list" style="margin-top:4px">${evLinks} <button type="button" class="mini" data-jump-graph="${safe(p.entity_id)}">관계 그래프</button></div>
+        </td>
+      </tr>
+    `;
+  }).join("") || emptyRow(7, "추천 종목이 없습니다.");
+
+  const swapsBox = byId("recSwapsBox");
+  const proms = rec.swaps?.promoted || [], dems = rec.swaps?.demoted || [];
+  if (!proms.length && !dems.length) {
+    swapsBox.hidden = true;
+    return;
+  }
+  swapsBox.hidden = false;
+  swapsBox.innerHTML = `
+    <div class="swap-col promote">
+      <h3>온톨로지 승격 / 편입 (+${proms.length})</h3>
+      ${proms.map(x => `
+        <div class="swap-item">
+          <strong>${safe(x.name)}</strong> <span class="badge b-ok">#${x.base_rank} → #${x.final_rank}</span>
+          <p class="muted" style="margin-top:4px">${safe(x.rationale)}</p>
+        </div>
+      `).join("")}
+    </div>
+    <div class="swap-col demote">
+      <h3>온톨로지 지뢰 제거 / 강등 (−${dems.length})</h3>
+      ${dems.map(x => `
+        <div class="swap-item">
+          <strong>${safe(x.name)}</strong> <span class="badge b-miss">#${x.base_rank} → #${x.final_rank}</span>
+          <p class="muted" style="margin-top:4px">${safe(x.rationale)}</p>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+async function loadSimulations(simId = "") {
+  const q = simId ? `?sim_id=${encodeURIComponent(simId)}` : "";
+  try {
+    const resp = await fetch(`/api/simulations${q}`);
+    if (!resp.ok) throw new Error("sim");
+    const data = await resp.json();
+    simCatalog = data.catalog || [];
+    simDetail = data.selected;
+  } catch {
+    byId("simArmCards").innerHTML = '<div class="card empty">저장된 실전 시뮬레이션을 불러오지 못했습니다.</div>';
+    return;
+  }
+  const sel = byId("simSelect");
+  if (!sel.options.length || simCatalog.length !== sel.options.length) {
+    sel.replaceChildren(...simCatalog.map(c => new Option(
+      `${c.label} (O ${signed(c.ontology_return_pct)} / N ${signed(c.no_ontology_return_pct)})`,
+      c.sim_id,
+    )));
+  }
+  if (!simDetail) {
+    byId("simArmCards").innerHTML = '<div class="card empty">실전 백테스트 기록이 아직 없습니다. CLI simulate-config로 실행하세요.</div>';
+    return;
+  }
+  sel.value = simDetail.sim_id;
+  byId("btnCsvOnt").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/ontology`;
+  byId("btnCsvNo").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/no_ontology`;
+  const hasTxt = Boolean(simDetail.has_relation_text);
+  byId("btnCsvTxt").hidden = !hasTxt;
+  if (hasTxt) byId("btnCsvTxt").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/relation_text`;
+  byId("btnPnlTxt").hidden = !hasTxt;
+  if (!hasTxt && simPnlArm === "relation_text") {
+    simPnlArm = "ontology";
+    byId("simPnlTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.pnlArm === "ontology"));
+  }
+  byId("simSubtitle").textContent = `${simDetail.subtitle || simDetail.label} · 모델 ${simDetail.model} · 초기자본 ${number(simDetail.initial_equity_krw)}원 · 최종평가 ${simDetail.final_valuation_date}`;
+
+  byId("simArmCards").innerHTML = metrics((simDetail.arm_cards || []).map(c => [
+    c.label,
+    signed(c.return_pct),
+    `${number(c.final_krw)}원 · MDD ${c.mdd_pct.toFixed(1)}% · Ret/|MDD| ${c.ret_to_mdd.toFixed(2)}`,
+    c.arm === "ontology",
+  ]));
+
+  const metaParts = [`월별 Ontology 승률 ${simDetail.ont_monthly_wins}/${simDetail.rounds_count}회`];
+  if (simDetail.exact_topk_rounds) {
+    metaParts.push(`Top-K 원안 충실 O ${simDetail.exact_topk_rounds.ontology}/${simDetail.rounds_count} · N ${simDetail.exact_topk_rounds.no_ontology}/${simDetail.rounds_count}`);
+  }
+  if (simDetail.ontology_citation?.total) {
+    metaParts.push(`온톨로지 전용 근거 인용 ${simDetail.ontology_citation.cited}/${simDetail.ontology_citation.total}건 (${simDetail.ontology_citation.pct}%)`);
+  }
+  byId("simMetaNote").textContent = metaParts.join(" · ");
+
+  drawSimChart(simDetail.daily_series || []);
+  renderSimSwaps();
+  renderSimPnl();
+  renderSimRounds();
+}
+
+function drawSimChart(series) {
+  const svg = byId("simChartSvg");
+  const leg = byId("simChartLegend");
+  if (!series || series.length < 2) {
+    svg.innerHTML = '<text x="480" y="135" text-anchor="middle" fill="#64748b">일별 시계열 데이터가 없습니다.</text>';
+    leg.innerHTML = "";
+    return;
+  }
+  const defs = [
+    ["ontology", "Ontology GPT", "#3e54ce", "2.8", ""],
+    ["relation_text", "관계 사실 평문 GPT", "#7952c5", "2.2", "8 3"],
+    ["no_ontology", "No-Ontology GPT", "#087557", "2.4", ""],
+    ["kospi", "KOSPI 단순 보유", "#ab3047", "1.7", "6 4"],
+    ["equal_weight", "50종목 균등 보유", "#925418", "1.7", "3 3"],
+  ].filter(([k]) => series.some(r => r[k] != null));
+
+  leg.innerHTML = defs.map(([, label, color]) =>
+    `<span><i class="line-swatch" style="--swatch:${color}"></i>${safe(label)}</span>`
+  ).join("");
+
+  const allVals = [0];
+  series.forEach(r => defs.forEach(([k]) => { if (r[k] != null) allVals.push(r[k]); }));
+  const minV = Math.min(...allVals) - 4, maxV = Math.max(...allVals) + 4;
+  const W = 960, H = 270, padL = 56, padR = 24, padT = 18, padB = 30;
+  const xOf = i => padL + (i / Math.max(1, series.length - 1)) * (W - padL - padR);
+  const yOf = v => H - padB - ((v - minV) / Math.max(1e-6, maxV - minV)) * (H - padT - padB);
+
+  const ticks = 4;
+  const grid = Array.from({ length: ticks + 1 }, (_, i) => {
+    const val = minV + (i / ticks) * (maxV - minV);
+    const y = yOf(val);
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#e4eaf5"/>
+            <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="11">${val.toFixed(0)}%</text>`;
+  }).join("");
+  const y0 = yOf(0);
+  const zeroLine = `<line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="#94a3b8" stroke-dasharray="4 3"/>`;
+
+  const lines = defs.map(([k, , color, sw, dash]) => {
+    const pts = series.map((r, i) => r[k] == null ? null : `${xOf(i).toFixed(1)},${yOf(r[k]).toFixed(1)}`).filter(Boolean).join(" ");
+    return `<polyline fill="none" stroke="${color}" stroke-width="${sw}" stroke-dasharray="${dash}" points="${pts}"/>`;
+  }).join("");
+
+  const xLabels = [0, Math.floor(series.length / 2), series.length - 1].map((idx, pos) => {
+    const anchor = pos === 0 ? "start" : pos === 2 ? "end" : "middle";
+    return `<text x="${xOf(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="#64748b" font-size="11">${safe(series[idx].date)}</text>`;
+  }).join("");
+
+  svg.innerHTML = `${grid}${zeroLine}${lines}${xLabels}`;
+}
+
+function renderSimSwaps() {
+  const card = byId("simSwapsCard");
+  const swaps = simDetail?.swaps || [];
+  if (!swaps.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  byId("simSwapsBody").innerHTML = swaps.map(s => {
+    if (s.unchanged) {
+      return `<tr><td class="num">${safe(s.decision_date)}</td><td colspan="2" class="muted">동일 Top-5 유지 (교체 없음)</td><td class="num">${signed(s.diff_pp, "%p")}</td></tr>`;
+    }
+    const promHtml = s.promoted.map(p => `<div><strong class="pos-txt">+ ${safe(p.name)}</strong> <span class="muted">${safe(p.rationale)}</span></div>`).join("");
+    const demHtml = s.demoted.map(d => `<div><strong class="neg-txt">− ${safe(d.name)}</strong> <span class="muted">${safe(d.rationale)}</span></div>`).join("");
+    return `
+      <tr>
+        <td class="num">${safe(s.decision_date)}</td>
+        <td class="stack">${promHtml || "—"}</td>
+        <td class="stack">${demHtml || "—"}</td>
+        <td class="num"><span class="badge ${s.diff_pp > 0 ? "b-ok" : s.diff_pp < 0 ? "b-miss" : ""}">${signed(s.diff_pp, "%p")}</span></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderSimPnl() {
+  const rows = simDetail?.traded_pnl?.[simPnlArm] || [];
+  byId("simPnlBody").innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${safe(r.name)}</strong>${r.final_qty === 0 ? ' <span class="badge">전량매도</span>' : ""}</td>
+      <td class="num">${number(r.final_qty)}주 <span class="muted">(${number(r.bought_qty)}/${number(r.sold_qty)})</span></td>
+      <td class="num">${number(r.avg_buy_krw)}원</td>
+      <td class="num">${number(r.market_value_krw)}원</td>
+      <td class="num ${clsSign(r.realized_pnl_krw)}">${r.realized_pnl_krw >= 0 ? "+" : ""}${number(r.realized_pnl_krw)}원</td>
+      <td class="num ${clsSign(r.total_pnl_krw)}">${r.total_pnl_krw >= 0 ? "+" : ""}${number(r.total_pnl_krw)}원 (${signed(r.total_return_pct)})</td>
+    </tr>
+  `).join("") || emptyRow(6, "거래 내역이 없습니다.");
+}
+
+function renderSimRounds() {
+  const rows = simDetail?.rounds || [];
+  byId("simRoundsBody").innerHTML = rows.map(r => `
+    <tr>
+      <td class="num stack"><strong>${safe(r.decision_date)}</strong><div class="muted">체결 ${safe(r.execution_date)}</div></td>
+      <td class="path-text">${safe(r.ont_holdings.join(", ") || "현금 100%")}</td>
+      <td class="path-text">${safe(r.no_holdings.join(", ") || "현금 100%")}</td>
+      <td class="num">${r.cash_o_pct.toFixed(1)}% / ${r.cash_n_pct.toFixed(1)}%</td>
+      <td class="num"><span class="${clsSign(r.next_ret_o_pct)}">${signed(r.next_ret_o_pct)}</span> / <span class="${clsSign(r.next_ret_n_pct)}">${signed(r.next_ret_n_pct)}</span> <span class="badge ${r.diff_pp > 0 ? "b-ok" : r.diff_pp < 0 ? "b-miss" : ""}">${signed(r.diff_pp, "%p")}</span></td>
+    </tr>
+  `).join("") || emptyRow(5, "회차 기록이 없습니다.");
+}
+
+byId("advisorDate").addEventListener("change", () => loadAdvisorTab({ autoRec: true }));
+byId("btnRecFast").addEventListener("click", () => runAdvisorRecommend(false));
+byId("btnRecLive").addEventListener("click", () => runAdvisorRecommend(true));
+byId("screenerSearch").addEventListener("input", renderScreenerTable);
+byId("screenerIndustry").addEventListener("change", renderScreenerTable);
+byId("screenerSort").addEventListener("change", renderScreenerTable);
+byId("feedFilterTabs").addEventListener("click", e => {
+  const btn = e.target.closest("[data-feed]");
+  if (!btn) return;
+  feedFilter = btn.dataset.feed;
+  byId("feedFilterTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+  renderLinkedFeed();
+});
+byId("simSelect").addEventListener("change", () => loadSimulations(byId("simSelect").value));
+byId("simPnlTabs").addEventListener("click", e => {
+  const btn = e.target.closest("[data-pnl-arm]");
+  if (!btn) return;
+  simPnlArm = btn.dataset.pnlArm;
+  byId("simPnlTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+  renderSimPnl();
+});
+document.getElementById("tab-advisor").addEventListener("click", e => {
+  const el = e.target.closest("[data-jump-graph]");
+  if (!el || e.target.closest("a")) return;
+  openCompanyGraph(el.dataset.jumpGraph, byId("advisorDate").value);
+});
 
 byId("companySearch").addEventListener("input", renderCompanyOptions);
 byId("graphForm").addEventListener("submit", event => { event.preventDefault(); loadGraph(); });

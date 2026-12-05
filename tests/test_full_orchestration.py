@@ -14,6 +14,7 @@ from src.agent.workflow import AgentState, OntologySignalAgent
 from src.config import PROJECT_ROOT, load_settings
 from src.fixtures.realistic_5y_dataset import generate_realistic_5y_raw_dataset
 from src.graph.neo4j_sync import InMemoryGraphStore
+from src.ingestion.opendart import OpenDartClient
 from src.lake.entity_linking import EntityLinker
 from src.lake.parsers import (
     parse_executives,
@@ -25,6 +26,29 @@ from src.lake.parsers import (
 from src.lake.silver_to_gold import build_gold_prices
 from src.orchestrator import run_backfill, run_daily_batch, run_doctor, submit_cli_approval
 from src.paper_trader.hitl import HitlQueue
+
+
+def test_disclosure_collection_reads_all_pages(monkeypatch):
+    client = OpenDartClient("test")
+    monkeypatch.setattr(client, "_get_payload", lambda _, params: {
+        "total_page": 12, "list": [{"page": params["page_no"]}],
+    })
+    assert client.fetch_disclosures("00000001", "20260101", "20261130") == [
+        {"page": page} for page in range(1, 13)
+    ]
+
+
+def test_hyundai_investment_abbreviation_keeps_mexican_subsidiary_separate():
+    linker = EntityLinker([{"corp_code": "00164645", "corp_name": "HMM", "stock_code": "011200"}])
+    row = {"rcept_no": "20260318001394", "inv_prm": "HMM", "trmend_blce_qota_rt": "99.99"}
+    subsidiaries, holdings, _ = parse_other_corp_investments([
+        {**row, "corp_code": "00164742", "frst_acqs_de": "2013.10.23"},
+        {**row, "corp_code": "00164742", "frst_acqs_de": "2026.03.01"},
+        {**row, "corp_code": "00000001", "frst_acqs_de": "2013.10.23"},
+    ], "", linker)
+    assert len(subsidiaries) == 1
+    assert subsidiaries[0].entity_name == "HYUNDAI MOTOR DE MEXICO S DE RL DE CV"
+    assert [h.target_entity_id for h in holdings] == [subsidiaries[0].entity_id, "00164645", "00164645"]
 
 
 def test_real_opendart_and_fsc_parsers_handle_summary_rows_and_fltrt_split() -> None:

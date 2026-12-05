@@ -356,18 +356,19 @@ def build_supply_orders(filings: list[SupplyFiling]) -> list[dict[str, object]]:
                 history[-1] = {**prior, "disclosed_to": (filing.disclosed_on - timedelta(days=1)).isoformat()}
 
         if filing.change == "END":
-            end = filing.terminated_on or filing.disclosed_on
-            if prior and end > filing.disclosed_on:
+            if prior:
+                end = filing.terminated_on or filing.disclosed_on
                 prior_vf = date.fromisoformat(str(prior["valid_from"]))
                 prior_vt = date.fromisoformat(str(prior["valid_to"])) if prior["valid_to"] else date.max
-                if end > prior_vf:
-                    history.append({
-                        **prior,
-                        "rcept_no": filing.rcept_no,
-                        "disclosed_from": filing.disclosed_on.isoformat(),
-                        "disclosed_to": None,
-                        "valid_to": min(end - timedelta(days=1), prior_vt).isoformat(),
-                    })
+                history.append({
+                    **prior,
+                    "rcept_no": filing.rcept_no,
+                    "disclosed_from": filing.disclosed_on.isoformat(),
+                    "disclosed_to": None,
+                    "valid_to": max(prior_vf, min(end - timedelta(days=1), prior_vt)).isoformat(),
+                    "change": filing.change,
+                    "change_amount_krw": -int(prior["amount_krw"]) if prior["amount_krw"] is not None else None,
+                })
             continue
         if filing.amount_krw is None and not filing.item:
             continue
@@ -386,6 +387,12 @@ def build_supply_orders(filings: list[SupplyFiling]) -> list[dict[str, object]]:
             "is_buyer_disclosed": filing.buyer is not None,
             "item": filing.item,
             "amount_krw": filing.amount_krw,
+            "change": filing.change,
+            "change_amount_krw": (
+                filing.amount_krw - int(prior["amount_krw"])
+                if filing.change == "AMEND" and filing.amount_krw is not None and prior and prior["amount_krw"] is not None
+                else None
+            ),
             "valid_from": start.isoformat(),
             "valid_to": filing.ends_on.isoformat() if filing.ends_on else None,
             "disclosed_from": filing.disclosed_on.isoformat(),

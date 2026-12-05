@@ -1,48 +1,64 @@
-# 공시 관계 온톨로지 에이전트 & 일일 가상투자 실증
+# 공시 인사이트 Pro — DART 기업관계 온톨로지 투자 에이전트
 
-OpenDART 정형 공시와 금융위 일별 시세로 기업 간 지분·임원 가계도(온톨로지)를 구축하고, 생존 편향을 제거한 5개년 백테스트 후 **하루 1회 체결 가능일 종가 기준 % 손익 및 매도 방어율(%p)**을 추적하는 파이프라인입니다.
+OpenDART 정형·XML 공시와 금융위 수정주가로 **6대 기업관계 온톨로지(지분 · 상근임원 겸직 · 채무보증 · 금전대여 · 공급망 수주 · 담보제공)**를 구축하고, 시점 무결성(Point-in-Time) 기반 **2단계 AI 그래프 리랭킹(`Base Top-10 → 12KB 후보 온톨로지 감사 → Final Top-5`)**과 **인터랙티브 웹 투자 플랫폼**을 제공하는 엔드투엔드 시스템입니다.
 
-> 상세 설계: [2026-11-29-dart-ontology-agent-opensource-design.md](2026-11-29-dart-ontology-agent-opensource-design.md)
+---
 
-## 1. 빠른 시작 (`.env`만 채우면 즉시 실행)
+## 1. 원클릭 실행 & 주요 명령
 
 ```bash
-# 1) .env 생성 후 필수 API 키 3개(OPENAI_API_KEY, OPENDART_API_KEY, DATA_GO_KR_API_KEY) 입력
-cp .env.example .env
+# 1) 인터랙티브 웹 대시보드 실행 (http://127.0.0.1:8765)
+bash deploy/start_app.sh
+# 또는: python -m src.cli web --host 127.0.0.1 --port 8765
 
-# 2) Docker Desktop 실행 후 원클릭 부트스트랩 (패키지 설치 + Salt 자동생성 + DB 기동 + doctor 진단)
-bash deploy/bootstrap_local.sh
+# 2) 오늘 기준 2단계 AI 종목 추천 브리프 (즉시 규칙 모드 / 실시간 GPT 모드)
+python -m src.cli recommend --deterministic --capital 50000000 --pick-count 5
+python -m src.cli recommend --capital 50000000 --pick-count 5 --output-md reports/latest_brief.md
 
-# 3) 실데이터 5개년 적재 및 백테스트 → Go/No-Go 규칙 확정
-python3 -m src.cli backfill --mode live --start-year 2021 --end-year 2025
+# 3) YAML 설정 기반 워크포워드 백테스트 (free / matched / 2단계 리랭커)
+python -m src.cli simulate-config --config config/simulation.yaml
 
-# 4) 평일 장 마감 후 1회 배치 실행 (승인 수거 → 종가 정산 → 6노드 에이전트 경보)
-python3 -m src.cli daily-batch --mode live
+# 4) 전체 자동화 테스트 (온톨로지 정제 · PIT 누수 방지 · 리랭커 · FastAPI API)
+python -m pytest -q
 ```
 
-### 로컬 오프라인 검증 명령 (API 키 / Docker 없이 즉시 실행 가능)
-```bash
-python3 -m pytest -v
-python3 -m src.cli demo-e2e
-python3 -m src.cli backfill --mode fixture
-python3 -m src.cli eval-all
-```
+---
 
-### 공급망 관계
+## 2. 플랫폼 핵심 기능
 
-`python3 -m src.cli enrich-supply`로 Bronze의 단일판매·공급계약 후보에서 원문을 수집합니다. 저장된 원문만 다시 처리할 때는 `--cached-only`를 붙입니다. 웹 대시보드의 **기업 관계 → 공급망**에서 계약명·기간·DART 원문을 확인할 수 있습니다. 관계는 공급자에서 구매자로 표시됩니다.
+1. **AI 투자 추천 & KOSPI 50 온톨로지 스크리너 (`AI 투자 추천` 탭 / `POST /api/recommend`, `GET /api/screener`)**
+   - 기준일(`as_of`) 이하 확정 데이터만으로 전 50종목의 **추세(1M/3M · MA20/MA60 · 3M 고점낙폭 · KOSPI 대비)**, **PIT 재무(PER · PBR · ROE · 영업이익률 · 시총)**, **업종·계열사 상대강도**, **연매출 대비 90일 수주(`orders_to_annual_rev_pct`, 30일 신선 수주)**, **외부/PF 보증 vs 종속·해외생산법인 보증 분리**, **계열사 연결 이벤트(`RISK`/`POSITIVE`)**를 통합 스크리닝합니다.
+   - **2단계 아키텍처**: 1단계에서 추세·재무만으로 Base Top-10을 뽑아 컨텍스트 과부하(Lost-in-the-Middle)와 수주주 편향을 원천 차단한 뒤, 2단계에서 10개 후보 전용 12KB 온톨로지 그래프 도시에로 **자본희석·외부보증 지뢰 제거 및 신선 수주·자회사 호재 승격**을 수행합니다.
+2. **실전 워크포워드 백테스트 비교기 (`실전 백테스트` 탭 / `GET /api/simulations`)**
+   - 저장된 실전 LLM 시뮬레이션 결과를 자동 탐색해 **4전략 일별 누적 수익률 SVG 차트(Ontology · No-Ontology · KOSPI · 50종목 균등)**, **2단계 월별 교체 인과 감사표**, **전량매도(`0주`) 포함 전체 거래 종목 손익표**, **엑셀 호환 UTF-8 BOM CSV 다운로드**를 제공합니다.
+3. **4열 기업관계 지식그래프 탐색기 (`기업 관계` 탭 / `GET /api/graph`, `GET /api/company/{id}/dossier`)**
+   - 기준일 시점의 지분·임원·채무보증·금전대여·공급망·담보제공 관계를 1~3홉으로 시각화하고, 클릭한 기업의 PIT 재무·온톨로지 진단 도시에와 DART 공시 원문 링크를 즉시 제공합니다.
+4. **Data Lake & 팩트체크 파이프라인 (`공시 경보` · `보증·대여` · `규칙·평가` · `데이터 품질` 탭)**
+   - Bronze(OpenDART/FSC Parquet) → Silver(5단계 법인 ER · `MANUAL_REVIEW` 오병합 격리 · 임원 `HMAC-SHA256` 비식별화 · 정정공시 체인 100% 복원) → Gold(PIT 수정주가·거래정지 체결유예 · 1,050건 공식 재무) → Semantic/Ontology 검증까지 전 과정을 추적합니다.
 
-### 담보제공 관계
+---
 
-`python3 -m src.cli enrich-collateral`로 타인 및 특수관계인 담보제공 공시 원문을 수집합니다. 저장된 원문만 처리할 때는 `--cached-only`를 붙입니다. **기업 관계 → 담보제공**에서 담보 제공자에서 채무자로 이어지는 관계와 공시 금액·기간·원문을 확인할 수 있습니다.
+## 3. 실전 KOSPI 50 1년 풀사이클 검증 요약 (`2025-11 ~ 2026-12`, 5,000만 원)
 
-## 2. 핵심 구현 요약
-- **정형 수집 & Data Lake** (`src/ingestion/`, `src/lake/`): OpenDART 정형 API(`corpCode`, `list`, `hyslrSttus`, `otrCprInvstmntSttus`, `exctvSttus`, `majorstock`, `elestock`)와 금융위 시세(`getStockPriceInfo`, `getStockMarketIndex`)를 Bronze Parquet에 멱등 저장합니다.
-- **개체 연결 & 비식별화** (`src/lake/entity_linking.py`): 4단계 법인 ER(`EXACT → NORMALIZED → CROSS_ALIAS → MANUAL_REVIEW`) 후 미매칭 비상장 SPC/투자조합은 `UnlistedEntity` 노드로 보존해 2~3홉 우회 지배경로 단절을 막습니다. 임원은 `HMAC-SHA256` 해시 키(`person_key`)만 남기고 생년월 평문은 즉시 폐기합니다.
-- **시점 무결성 & 체결 현실화** (`src/lake/silver_to_gold.py`, `src/backtest/engine.py`): `bas_prc` 및 금융위 공식 등락률(`fltRt`)로 액면분할·권리락 수정주가를 역산 보정하고, 거래정지(`volume=0`)·점하한가 잠김일에는 `T+1` 체결을 최초 거래 가능일로 유예(`deferral_days`)합니다.
-- **단일 온톨로지 & 6노드 에이전트** (`ontology/`, `src/agent/`): `ontology/schema.yaml` 단일 명세에서 Pydantic 검증·Neo4j 제약조건·에이전트 프롬프트를 생성하며, 읽기 전용 Cypher 자동 수리(최대 2회)와 5중 코드 팩트체크 게이트(실존 공시번호·지분율·시점 누수·표본 15건·과장표현 차단)를 통과한 신호만 HITL 큐로 보냅니다.
-- **일일 가상투자 & GCP 무인 운영** (`src/paper_trader/`, `deploy/`): CLI 및 Telegram `getUpdates` 큐 폴링(24시간 미응답 시 `OBSERVE`)을 지원해 평일 1~2시간만 켜지는 GCP VM(`deploy/gcp_provision.sh`, `deploy/vm_daily_cron.sh`)에서도 승인 응답이 유실되지 않습니다.
+상승장(`KOSPI +107.6%`)과 폭락장(`-39.9%`)을 모두 포함한 13개월 워크포워드 실전 검증 결과(`gpt-6-luna`, 왕복 수수료 0.50%, 100% PIT 무결성):
 
-## 3. 정량 평가 리포트
-- [reports/v1_eval_summary.md](reports/v1_eval_summary.md): 300쌍 개체 연결 F1 · 60문항 온톨로지 4조건 Ablation · 200건 팩트체크 게이트 ON/OFF 비교.
-- [reports/backtest_summary.md](reports/backtest_summary.md): 5개년 백테스트 및 Go/No-Go 규칙 판정 표.
+| 실험 설정 (13회 결정) | Ontology GPT | No-Ontology GPT | KOSPI 단순 보유 | 50종목 균등 | 주요 관찰 |
+|---|---:|---:|---:|---:|---|
+| **v4.1 2단계 그래프 리랭커 (현금 20%)** | **+95.79% (MDD -20.07%)** | +131.81% (MDD -22.89%) | +24.86% (-48.46%) | +21.90% (-40.54%) | **전 전략 최저 MDD(-20.07%)**, `Ret/\|MDD\|` **4.77** (KOSPI 0.51) |
+| **v4 단일프롬프트 현금통제 (현금 20%)** | **+33.78% (MDD -25.09%)** | +45.67% (MDD -22.88%) | +24.86% (-48.46%) | +21.90% (-40.54%) | Top-5 원안 **100% 체결**, Ontology 월승률 **8/13(61.5%)** |
+| **v4 자유현금 운용 (종목 상한 20%)** | **+22.77% (MDD -16.01%)** | +30.62% (MDD -15.45%) | +24.86% (-48.46%) | +21.90% (-40.54%) | 시장 대비 **MDD 1/3 방어**, `Ret/\|MDD\|` 1.42 |
+| **v3 6개월 폭락장 월 3회 자유운용** | **-9.54% (MDD -18.47%)** | -9.00% (MDD -12.62%) | -40.02% (-48.46%) | -25.17% (-33.21%) | 50균등 대비 **+15.6%p**, 온톨로지 인용률 **90.5%** |
+
+- **확인된 온톨로지 알파**: 연매출 대비 신선 대형 수주 승격(10월 `삼성E&A +33.6%`), 자회사 배당·수주 호재 승격(`삼성생명 ← 삼성카드`, `삼성에스디에스 ← 엠로`), 자회사 희석 악재 회피(`케이티앤지 ← 영진약품 CB`), 일관된 MDD 방어.
+- **발견 후 즉시 보완한 도메인 정밀화**: v4.1 감사에서 해외 생산법인 정상 운영보증(`삼성전기 베트남 법인`)이 외부 우발채무로 오탐되던 문제를 확인해, 현재 버전에서는 **50% 이상 종속·해외법인 보증(`subsidiary_credit_eq_pct`)**과 **외부·PF·비지배 보증(`external_credit_eq_pct`)**을 엄격히 분리합니다.
+
+---
+
+## 4. 디렉터리 구성
+
+- `src/ingestion/`, `src/lake/`: OpenDART·FSC 수집, XML 보증/대여/공급망/담보 파서, 5단계 법인 ER, PIT 재무·수정주가
+- `src/backtest/`: `monthly_data.py`(PIT 피처·온톨로지 도시에), `monthly_sim.py`(자유현금 시뮬레이터), `cash_matched_sim.py`(현금통제 + 2단계 리랭커), `advisor.py`(실시간 스크리너·추천·시뮬레이션 분석 엔진)
+- `src/web/`: FastAPI 백엔드(`app.py`) + 무의존성 인터랙티브 웹 UI(`index.html`)
+- `ontology/`, `src/agent/`, `src/paper_trader/`: 단일 스키마(`schema.yaml`), Cypher 자동수리·팩트체크 게이트, HITL 가상투자
+- `config/`: `simulation.yaml`, `universe_kospi50.yaml`, `aliases.yaml`
+- `tests/`: 전체 단위·통합·API 테스트 스위트 (`pytest`)

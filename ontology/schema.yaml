@@ -31,13 +31,13 @@ nodes:
   DebtGuarantee:
     key: contract_id
     required: [contract_id, contract_key, rcept_no, match_stage, valid_from, disclosed_from]
-    optional: [amount_krw, equity_ratio_pct, creditor_name, valid_to, disclosed_to, parse_status]
+    optional: [amount_krw, equity_ratio_pct, counterparty_relation, creditor_name, valid_to, disclosed_to, parse_status]
     description: "타인에 대한 채무보증 계약 노드 (보증인·채무자·채권자 및 이중시점 이력 보존)"
 
   MoneyLoan:
     key: contract_id
     required: [contract_id, contract_key, rcept_no, match_stage, valid_from, disclosed_from]
-    optional: [amount_krw, equity_ratio_pct, valid_to, disclosed_to, parse_status]
+    optional: [amount_krw, equity_ratio_pct, counterparty_relation, valid_to, disclosed_to, parse_status]
     description: "금전대여 계약 노드 (대여자·차입자·약정금액·만기 및 이중시점 이력 보존)"
 
   SupplyContract:

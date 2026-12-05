@@ -172,7 +172,7 @@ def run_backfill(
     data_dir: Path | None = None,
     reports_dir: Path | None = None,
     universe_path: Path | None = None,
-    max_1hop_affiliates: int = 60,
+    max_1hop_affiliates: int = 120,
 ) -> dict[str, Any]:
     """Run Bronze -> Silver -> Gold -> Graph -> 5Y Backtest -> Go/No-Go report."""
     resolved_mode = mode
@@ -236,7 +236,7 @@ def run_backfill(
             cc, sc, nm = item["corp_code"], item["stock_code"], item["name"]
             d_r, m_r, h_r, o_r, e_r, p_r = [], [], [], [], [], []
             try:
-                d_r.extend(dart.fetch_disclosures(cc, bgn, end, max_pages=5))
+                d_r.extend(dart.fetch_disclosures(cc, bgn, end))
                 m_r.extend(_tag_corp_code(dart.fetch_stake_report("majorstock.json", cc), cc))
                 for yr in range(start_year, periodic_end + 1):
                     codes = ("11011", "11014", "11012") if yr == cur_year else ("11011",)
@@ -285,7 +285,9 @@ def run_backfill(
         connected_listed = [
             cid for cid, _ in sorted(connected_stake.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
-        extra_targets = connected_listed[:max_1hop_affiliates]
+        # 20% 이상 직접 연결 상장 계열사는 누락 없이 전원 포함 + 나머지는 max_1hop_affiliates까지 확장
+        core_20 = [cid for cid in connected_listed if connected_stake[cid] >= 20.0]
+        extra_targets = list(dict.fromkeys([*core_20, *connected_listed[:max_1hop_affiliates]]))
         if extra_targets:
             print(f"[3/5] 1홉 연결 상장 계열사 {len(extra_targets)}개사 병렬 추가 수집 중...", flush=True)
 
@@ -294,7 +296,7 @@ def run_backfill(
                 sc = c_info["stock_code"]
                 try:
                     return (
-                        dart.fetch_disclosures(cc, bgn, end, max_pages=3),
+                        dart.fetch_disclosures(cc, bgn, end),
                         fsc.fetch_stock_prices(sc, bgn, end),
                     )
                 except Exception as exc:

@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from ontology.validator import DisclosureEventNode, EquityHoldingNode
+from eval.source_verified_portfolio import build_source_verified_cards
+from ontology.validator import DisclosureEventNode, EntityNode, EquityHoldingNode
 from src.backtest.monthly_data import MonthlyData, Quote, build_decision_input
 from src.backtest.monthly_sim import known_evidence
 from src.ingestion.opendart import _decode_xml_bytes
@@ -11,11 +12,54 @@ from src.lake.collateral_contracts import parse_collateral_filing
 from src.lake.contract_parser import apply_bitemporal_contract_revisions, parse_credit_contract_xml
 from src.lake.entity_linking import EntityLinker
 from src.lake.supply_contracts import (
+    SupplyFiling,
     SupplyParties,
     build_supply_contracts,
     build_supply_orders,
     parse_supply_filing,
 )
+
+
+def test_source_verified_cards_keep_provenance_and_contract_horizon() -> None:
+    receipt = "20260501000001"
+    share_proof = "20260401000001"
+    verified = {"event_code": "MAJOR_CONTRACT", "title": "공급계약", "edge_evidence": [share_proof]}
+    summary = {"entity_id": "supplier", "linked_risk_events": 1,
+               "recent_3m_supply_orders": {"evidence": [receipt]}}
+    easy = {
+        "linked_events": [verified, {**verified, "event_code": None},
+                          {**verified, "title": "공급계약(자회사의 주요경영사항)"}],
+        "equity": {"facts": [{"evidence": [share_proof]}, {"evidence": ["20260401000002"]}]},
+        "company_summaries": [summary],
+    }
+    source = {receipt: {"supplier_entity_id": "supplier", "amount_krw": 730,
+                        "valid_from": "2027-01-01", "valid_to": "2029-01-01"}}
+    cards = build_source_verified_cards(easy, source)
+    assert cards["equity"]["facts"] == [{"evidence": [share_proof]}]
+    assert cards["linked_events"] == [verified]
+    item = cards["company_summaries"][0]
+    assert "linked_risk_events" not in item
+    terms = item["recent_3m_supply_orders"]["disclosed_terms"][0]
+    assert (terms["start_date"], terms["annualized_notional_krw"], terms["receipt"]) == ("2027-01-01", 365, receipt)
+
+
+def test_old_order_amendment_is_a_delta_and_never_a_fresh_order() -> None:
+    seller = EntityNode(entity_id="a", entity_name="테스트", entity_type="Company")
+    first = SupplyFiling(rcept_no="20250102000001", filed_entity_id="a", supplier=seller,
+                         buyer=None, buyer_name="비공개", match_stage=None,
+                         change="NEW", disclosed_on=date(2025, 1, 2), item="장비", amount_krw=100_000_000_000)
+    amendment = first.model_copy(update={"change": "AMEND", "rcept_no": "20260520000001",
+                                         "disclosed_on": date(2026, 5, 20), "amount_krw": 120_000_000_000,
+                                         "references": (first.rcept_no,)})
+    as_of = date(2026, 5, 31)
+    quote = Quote(as_of, Decimal(100), Decimal(100), True)
+    data = MonthlyData(universe=("a",), quotes={"a": [quote]}, index={as_of: Decimal(1000)},
+                       company_names={"a": "테스트"}, supply_orders=build_supply_orders([first, amendment]))
+    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=.25)
+    summary = payload["ontology"]["company_summaries"][0]
+    assert "recent_3m_supply_orders" not in summary
+    assert summary["recent_3m_supply_revisions"]["net_change_eok"] == 200
+    assert amendment.rcept_no in known_evidence(payload)
 
 
 def test_entity_linker_strips_footnotes_resolves_aliases_and_blocks_fuzzy_corruption() -> None:
@@ -60,6 +104,7 @@ def test_credit_amendment_extracts_orig_date_and_rescues_pre_collection_extensio
       <TR><TD>2. 정정관련 공시서류제출일</TD><TD>2019-10-15</TD></TR>
       <TR><TD>정정항목</TD><TD>정정전</TD><TD>정정후</TD></TR>
       <TR><TD>1. 채무자</TD><TD>해외자회사SPC</TD></TR>
+      <TR><TD>- 회사와의 관계</TD><TD>자회사</TD></TR>
       <TR><TD>2. 채권자</TD><TD>하나은행</TD></TR>
       <TR><TD>4. 채무보증내역</TD><TD>채무보증금액(원)</TD><TD>100,000,000,000</TD></TR>
       <TR><TD>자기자본대비(%)</TD><TD>5.5</TD></TR>
@@ -80,6 +125,7 @@ def test_credit_amendment_extracts_orig_date_and_rescues_pre_collection_extensio
         linker,
     )
     assert node is not None
+    assert node.counterparty_relation == "자회사"
     assert node.amended_orig_date == date(2019, 10, 15)
 
     # collection_start_date=2021-01-01이면 2019년 원공시 연장은 OK 승격, 미지정이면 기존처럼 ORPHAN_AMEND 격리
@@ -171,6 +217,7 @@ def test_monthly_payload_includes_names_2hop_linked_events_industry_orders_and_p
         },
         filings=[
             {"receipt": "20260520000001", "entity_id": "AFF2", "published_on": date(2026, 5, 20), "title": "유상증자결정", "company_name": "알파소재", "stock_code": "000003"},
+            {"receipt": "20260520000002", "entity_id": "NEW", "published_on": date(2026, 5, 20), "title": "유상증자결정", "company_name": "신규관계사", "stock_code": ""},
             {"receipt": "20260601000099", "entity_id": "AFF2", "published_on": fut, "title": "회생절차 개시신청", "company_name": "알파소재", "stock_code": "000003"},
         ],
         events=[
@@ -178,9 +225,11 @@ def test_monthly_payload_includes_names_2hop_linked_events_industry_orders_and_p
             DisclosureEventNode(rcept_no="20260601000099", entity_id="AFF2", event_code="REHAB_FILING", disclosed_date=fut, report_nm="회생절차 개시신청"),
         ],
         holdings=[
-            EquityHoldingNode(holding_id="H1", holder_entity_id="MID", target_entity_id="U1", stake_pct=40.0, relation_type="SUB", rcept_no="20260331000001", match_stage="EXACT", valid_from=date(2026, 3, 31)),
+            EquityHoldingNode(holding_id="H1", holder_entity_id="MID", target_entity_id="U1", stake_pct=40.0, relation_type="SUB", rcept_no="20260331000001", match_stage="EXACT", valid_from=date(2026, 3, 31), valid_to=date(2026, 5, 24)),
+            EquityHoldingNode(holding_id="H1L", holder_entity_id="MID", target_entity_id="U1", stake_pct=60.0, relation_type="SUB", rcept_no="20260525000001", match_stage="EXACT", valid_from=date(2026, 5, 25)),
             EquityHoldingNode(holding_id="H2", holder_entity_id="MID", target_entity_id="AFF2", stake_pct=50.0, relation_type="SUB", rcept_no="20260331000002", match_stage="EXACT", valid_from=date(2026, 3, 31)),
             EquityHoldingNode(holding_id="H3", holder_entity_id="UL_OWNER", target_entity_id="U1", stake_pct=15.0, relation_type="MAJOR_SHAREHOLDER", rcept_no="20260331000003", match_stage="UNLISTED_FALLBACK", valid_from=date(2026, 3, 31)),
+            EquityHoldingNode(holding_id="H4", holder_entity_id="MID", target_entity_id="NEW", stake_pct=60.0, relation_type="SUB", rcept_no="20260525000002", match_stage="EXACT", valid_from=date(2026, 5, 25)),
         ],
         industries=[
             {"entity_id": "U1", "observed_on": None, "induty_code": "26110", "industry_name": "반도체 제조업"},
@@ -227,6 +276,8 @@ def test_monthly_payload_includes_names_2hop_linked_events_industry_orders_and_p
     assert len(le) == 1
     assert le[0]["target_entity_id"] == "U1" and le[0]["source_entity_id"] == "AFF2"
     assert le[0]["receipt"] == "20260520000001" and le[0]["event_code"] == "PAID_IN_CAPITAL"
+    assert le[0]["edge_evidence"] == ["20260331000001", "20260331000002"]
+    assert "40%" in le[0]["relation"]
 
     # 5) Anonymous supply order preserved in company_summaries & accepted in known_evidence
     cs_u1 = next(x for x in payload["ontology"]["company_summaries"] if x["entity_id"] == "U1")

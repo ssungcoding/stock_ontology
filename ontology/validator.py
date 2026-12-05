@@ -79,6 +79,7 @@ class CreditContractNode(BaseModel):
     provider_raw_name: str = ""
     counterparty_entity_id: str = Field(min_length=1)  # 채무자 또는 차입자
     counterparty_raw_name: str = ""
+    counterparty_relation: str | None = None  # 공시 본문의 회사와의 관계
     creditor_name: str | None = None  # 채무보증 시 채권자(은행/금융기관 등)
     amount_krw: int | None = None  # 보증액 또는 대여 약정 한도(원)
     equity_ratio_pct: float | None = None  # 자기자본 대비 비율(%)

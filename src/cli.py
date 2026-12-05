@@ -199,6 +199,14 @@ def main() -> None:
     p_cfg = sub.add_parser("simulate-config", help="YAML 설정 파일 기반 기간·빈도·유니버스 자유 시뮬레이션")
     p_cfg.add_argument("--config", default="config/simulation.yaml", help="시뮬레이션 설정 YAML 경로")
     p_cfg.add_argument("--mock", action="store_true", help="API 없이 체결·누수·리포트 사전 검증")
+    p_rec = sub.add_parser("recommend", help="2단계(Base Top-10 → Ontology 그래프 리랭킹) 실전 종목 추천 브리프 생성")
+    p_rec.add_argument("--as-of", default="", help="기준일 YYYY-MM-DD (비우면 저장된 최신 거래일)")
+    p_rec.add_argument("--universe", default="config/universe_kospi50.yaml", help="대상 유니버스 YAML 경로")
+    p_rec.add_argument("--capital", type=int, default=50_000_000, help="투자 자본금 (원, 기본 5,000만 원)")
+    p_rec.add_argument("--pick-count", type=int, default=5, help="추천 종목 수 (기본 5)")
+    p_rec.add_argument("--cash-pct", type=float, default=20.0, help="목표 현금 비중 (%, 기본 20)")
+    p_rec.add_argument("--deterministic", action="store_true", help="API 호출 없이 정량+온톨로지 규칙으로 즉시 실행")
+    p_rec.add_argument("--output-md", default="", help="브리프를 마크다운 파일로 저장할 경로")
     sub.add_parser("sync-db", help="저장된 data/state 실데이터를 PostgreSQL·Neo4j에 일괄 동기화")
 
     args = parser.parse_args()
@@ -291,6 +299,32 @@ def main() -> None:
         print(f"상세 로그: {result['detail']}")
         for arm, p in (result.get("csv_paths") or {}).items():
             print(f"매매 CSV ({arm}): {p}")
+    elif args.command == "recommend":
+        from pathlib import Path
+        from src.backtest.advisor import (
+            load_universe_ids,
+            render_recommendation_markdown,
+            run_recommendation,
+        )
+        from src.backtest.monthly_data import load_monthly_data
+
+        s = load_settings(persist_salt=False)
+        uni_ids = load_universe_ids(args.universe)
+        # 시세 커버리지 확인을 위해 2025-10-31 기준 로드 후 최신 거래일 선택
+        data = load_monthly_data(s.data_dir, date(2025, 10, 31), universe_entity_ids=uni_ids)
+        as_of = date.fromisoformat(args.as_of) if args.as_of else max(data.index)
+        rec = run_recommendation(
+            data, as_of,
+            capital_krw=args.capital, target_cash_pct=args.cash_pct,
+            pick_count=args.pick_count, live=not args.deterministic,
+        )
+        md = render_recommendation_markdown(rec)
+        print(md)
+        if args.output_md:
+            out_p = Path(args.output_md)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(md, encoding="utf-8")
+            print(f"브리프 저장 완료: {out_p}")
     elif args.command == "simulate-monthly":
         from src.backtest.monthly_sim import ARMS, run_monthly_simulation
 

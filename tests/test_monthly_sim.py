@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from ontology.validator import CreditContractNode, EquityHoldingNode
 from src.backtest.monthly_data import MonthlyData, Quote, build_decision_input
-from src.backtest.monthly_sim import Action, Portfolio, Position, mock_plan, rebalance, simulate_monthly
+from src.backtest.monthly_sim import Action, ActionPlan, MarketRiskPlan, Portfolio, Position, _audit_evidence, mock_plan, rebalance, simulate_monthly, render_relation_facts
 
 
 def _quote(day, price=100_000, tradable=True):
@@ -18,6 +18,23 @@ def _filing(receipt, published_on, title):
     return {
         "receipt": receipt, "published_on": published_on, "entity_id": "a",
         "title": title, "company_name": "회사 A", "stock_code": "000001",
+    }
+
+
+def test_order_evidence_must_belong_to_the_stock_or_its_linked_event():
+    payload = {
+        "market": [{"evidence": "PRICE:a"}, {"evidence": "PRICE:b"}, {"evidence": "PRICE:c"}],
+        "recent_disclosures": [{"entity_id": "c", "receipt": "issuer_filing"}],
+        "ontology": {"linked_events": [{"target_entity_id": "b", "receipt": "issuer_filing", "edge_evidence": ["edge"]}]},
+    }
+    actions = [
+        _action("a", "BUY", 5).model_copy(update={"cited_evidence": ["issuer_filing", "PRICE:b"]}),
+        _action("b", "BUY", 5).model_copy(update={"cited_evidence": ["issuer_filing", "edge", "PRICE:c"]}),
+    ]
+    accepted, flags = _audit_evidence(ActionPlan(actions=actions), payload)
+    assert [(a.entity_id, a.cited_evidence) for a in accepted] == [("b", ["issuer_filing", "edge"])]
+    assert {(f["entity_id"], f["reason"]) for f in flags} == {
+        ("a", "unrelated_evidence"), ("a", "no_verified_evidence"), ("b", "unrelated_evidence"),
     }
 
 
@@ -125,6 +142,61 @@ def test_cash_rations_buys_and_final_step_has_no_calls():
     assert result["timeline"][2]["as_of"] == "2026-07-31"
     assert result["timeline"][2]["execution_date"] == "2026-08-03"
     assert result["final_valuation_date"] == "2026-11-02"
+
+
+def test_free_cash_checks_market_budget_before_company_selection_and_at_fill():
+    prior, start, second, final = (date(2026, 6, day) for day in (1, 2, 4, 5))
+    data = MonthlyData(
+        universe=("a", "b"), company_names={},
+        quotes={
+            "a": [_quote(prior), _quote(start), _quote(second, 200_000), _quote(final, 200_000)],
+            "b": [_quote(day) for day in (prior, start, second, final)],
+        },
+        index={day: Decimal(1000) for day in (prior, start, second, final)},
+    )
+
+    market_dates = []
+
+    def market_risk(payload):
+        assert set(payload) == {"as_of", "next_decision_date", "benchmark_context"}
+        assert payload["benchmark_context"]["kospi_date"] <= payload["as_of"]
+        assert payload["next_decision_date"] > payload["as_of"]
+        market_dates.append(payload["as_of"])
+        return MarketRiskPlan(max_stock_weight_pct=25, rationale="시장 위험"), {"response_id": payload["as_of"]}
+
+    def decide(payload):
+        assert payload["market_risk"]["max_stock_weight_pct"] == 25
+        entities = ("a", "b") if payload["initial_decision"] else ("b",)
+        weight = 20
+        if payload["initial_decision"] and "relation_facts" in payload:
+            entities = ("a",)
+            weight = 17
+        actions = [Action(entity_id=e, action="BUY", target_weight_pct=weight,
+                          rationale="종목 호재", cited_evidence=[f"PRICE:{e}"]) for e in entities]
+        return ActionPlan(actions=actions), {"model": "mock"}
+
+    result = simulate_monthly(data, decide, Decimal(".0025"), model="mock", mode="mock",
+                              decision_dates=(start, second, final), market_risk_planner=market_risk,
+                              include_relation_text=True)
+    assert result["shared_market_risk"]
+    assert market_dates == ["2026-06-01", "2026-06-03"]
+    for step in result["timeline"][:-1]:
+        agents = step["agents"]
+        assert {a["market_risk_call"]["response_id"] for a in agents.values()} == {step["as_of"]}
+        assert "ontology" not in agents["relation_text"]["input"]
+        assert "relation_facts" not in agents["no_ontology"]["input"]
+        assert agents["relation_text"]["input"]["relation_facts"] == render_relation_facts(agents["ontology"]["input"]["ontology"])
+    for arm in ("ontology", "no_ontology", "relation_text"):
+        entry, drift = (s["agents"][arm] for s in result["timeline"][:-1])
+        book = entry["portfolio_after_trade"]
+        assert 0 < sum(p["market_value_krw"] for p in book["positions"]) <= .25 * book["asset_krw"]
+        expected = set() if arm == "relation_text" else {"market_exposure_limited"}
+        assert {a["reason"] for a in entry["adjustments"]} == expected
+        assert drift["fills"] == []
+        assert [a["reason"] for a in drift["adjustments"]] == ["market_exposure_limited"]
+    assert result["timeline"][-1]["agents"] == {}
+    first_agents = result["timeline"][0]["agents"]
+    assert first_agents["relation_text"]["portfolio_after_trade"]["cash_krw"] > first_agents["ontology"]["portfolio_after_trade"]["cash_krw"]
 
 
 def test_config_schedule_dates_and_financials_pit_cutoff() -> None:

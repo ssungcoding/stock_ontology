@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -21,6 +21,7 @@ from src.lake.contract_parser import (
     parse_credit_contract_xml,
 )
 from src.lake.entity_linking import EntityLinker
+from src.lake.supply_contracts import fetch_contract_documents
 
 
 def _calc_20d_return_pct(prices_df: pd.DataFrame, entity_id: str, event_date: date) -> float | None:
@@ -312,6 +313,7 @@ def run_contract_enrichment(
     max_docs: int = 400,
     data_dir: Path | None = None,
     reports_dir: Path | None = None,
+    *, cached_only: bool = False,
 ) -> dict[str, Any]:
     """Bronze 공시 목록에서 채무보증·금전대여 원문 XML + 기업개황(induty_code)을 수집·파싱해 온톨로지 확장."""
     base_data = data_dir or settings.data_dir
@@ -334,7 +336,6 @@ def run_contract_enrichment(
         disc_df = disc_df[disc_df["corp_name"].notna()]
     corp_master = pd.read_parquet(corp_master_path).to_dict(orient="records")
     linker = EntityLinker(corp_master)
-    client = OpenDartClient(settings.opendart_api_key)
 
     # 1) 상장사 기업개황(company.json) 수집 (로컬 Bronze 캐시 우선) → induty_code/industry_name 부여
     overview_path = bronze_dir / "company_overview.parquet"
@@ -345,7 +346,8 @@ def run_contract_enrichment(
 
     listed_ids = [e.entity_id for e in entities if e.entity_type == "Company" and e.stock_code]
     missing_ov = [cid for cid in listed_ids if cid not in overview_map]
-    if missing_ov:
+    if missing_ov and not cached_only:
+        client = OpenDartClient(settings.opendart_api_key)
         print(f"[1/3] 상장사 {len(missing_ov)}개사 기업개황(induty_code) 수집 중...", flush=True)
         new_ov_rows: list[dict[str, Any]] = []
 
@@ -393,22 +395,10 @@ def run_contract_enrichment(
         flush=True,
     )
 
-    xml_map: dict[str, str] = {}
-
-    def _fetch_one(rcept_no: str) -> tuple[str, str]:
-        try:
-            return rcept_no, client.fetch_document_xml(rcept_no, cache_dir=docs_cache_dir)
-        except Exception:
-            return rcept_no, ""
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = [pool.submit(_fetch_one, str(r["rcept_no"])) for r in target_rows]
-        for done_idx, fut in enumerate(as_completed(futs), 1):
-            rno, txt = fut.result()
-            if txt:
-                xml_map[rno] = txt
-            if done_idx % 100 == 0 or done_idx == len(target_rows):
-                print(f"  원문 XML 확보: {done_idx}/{len(target_rows)}건 (성공 {len(xml_map)}건)", flush=True)
+    xml_map = fetch_contract_documents(
+        settings, [str(r["rcept_no"]) for r in target_rows], docs_cache_dir, cached_only=cached_only,
+    )
+    print(f"  원문 XML 확보: {len(xml_map)}/{len(target_rows)}건", flush=True)
 
     # 3) XML → CreditContractNode 파싱 + 이중시점 정정공시 병합 + Silver/Gold 저장
     raw_contracts: list[CreditContractNode] = []

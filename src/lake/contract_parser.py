@@ -174,6 +174,7 @@ def parse_credit_contract_xml(
     provider_raw = filing_corp_name
     provider_id = filing_corp_id
     counterparty_raw = ""
+    counterparty_relation = None
     creditor_name: str | None = None
     amount_krw: int | None = None
     equity_ratio_pct: float | None = None
@@ -266,6 +267,11 @@ def parse_credit_contract_xml(
                 continue
 
         # 4) 자기자본 대비 비율(%)
+        if counterparty_raw and len(cells) >= 2 and re.sub(r"[^가-힣]", "", c0) in {
+            "회사와의관계", "회사와관계", "당사와의관계", "당사와관계",
+        }:
+            counterparty_relation = cells[-1].strip() or None
+            continue
         if "자기자본대비" in c0 or any("자기자본대비" in c.replace(" ", "") for c in cells[:-1]):
             if equity_ratio_pct is None:
                 equity_ratio_pct = _parse_float_pct(cells[-1])
@@ -339,6 +345,7 @@ def parse_credit_contract_xml(
         provider_raw_name=provider_raw,
         counterparty_entity_id=cp_res.matched_id,
         counterparty_raw_name=counterparty_raw,
+        counterparty_relation=counterparty_relation,
         creditor_name=creditor_name,
         amount_krw=amount_krw,
         equity_ratio_pct=equity_ratio_pct,

@@ -118,6 +118,8 @@ def test_linked_events_blocks_fund_bridge_outside_director_and_boilerplate_discl
             # 펀드 공동출자 가짜 연결 (FUND -> U1 & U2)
             EquityHoldingNode(holding_id="H2", holder_entity_id="FUND", target_entity_id="U1", stake_pct=45.0, relation_type="SUB", rcept_no="20260331000002", match_stage="UNLISTED_FALLBACK", valid_from=date(2026, 3, 31)),
             EquityHoldingNode(holding_id="H3", holder_entity_id="FUND", target_entity_id="U2", stake_pct=45.0, relation_type="SUB", rcept_no="20260331000003", match_stage="UNLISTED_FALLBACK", valid_from=date(2026, 3, 31)),
+            EquityHoldingNode(holding_id="H4", holder_entity_id="U1", target_entity_id="U2", stake_pct=55.0, relation_type="SUB", rcept_no="20260331000004", match_stage="MANUAL_REVIEW", valid_from=date(2026, 3, 31)),
+            EquityHoldingNode(holding_id="H5", holder_entity_id="SUB", target_entity_id="U2", stake_pct=55.0, relation_type="SUB", rcept_no="20260331000005", match_stage="MANUAL_REVIEW", valid_from=date(2026, 3, 31)),
         ],
         tenures=[
             # 사외이사 겸직 노이즈 -> 차단되어야 함
@@ -130,6 +132,9 @@ def test_linked_events_blocks_fund_bridge_outside_director_and_boilerplate_discl
     assert [r["title"] for r in payload["recent_disclosures"] if r["entity_id"] == "U1"] == ["단일판매ㆍ공급계약체결"]
     # 2) 사외이사 겸직은 shared_executives에서 차단됨
     assert payload["ontology"]["shared_executives"]["facts"] == []
+    assert {ref for fact in payload["ontology"]["equity"]["facts"] for ref in fact["evidence"]}.isdisjoint(
+        {"20260331000004", "20260331000005"}
+    )
     # 3) linked_events에는 펀드/사외이사 경유 U2 이벤트는 차단되고, 진짜 자회사 SUB -> U1만 통과!
     le = payload["ontology"]["linked_events"]
     assert len(le) == 1
@@ -177,3 +182,83 @@ def test_cash_matched_5picks_and_trade_csv_and_zero_share_summary(tmp_path: Path
     assert csvs["ontology"].exists() and csvs["no_ontology"].exists()
     text = csvs["ontology"].read_text(encoding="utf-8-sig")
     assert "종목0" in text and "최종보유(" in text
+
+
+def test_v4_balanced_summaries_order_materiality_affiliate_momentum_and_top5_fidelity() -> None:
+    """v4: 전 종목 균형 요약, 연매출 대비 수주 필터, 계열사 모멘텀, linked_events 시그널, K=5 Top-5 순위 보존 검증."""
+    d0, as_of, d1, d2 = date(2026, 4, 30), date(2026, 5, 31), date(2026, 6, 1), date(2026, 7, 1)
+    ids = ("FIN1", "ORD_BIG", "ORD_TINY", "AFF1", "DEF1", "EXTRA1")
+    pxs = {"FIN1": 100_000, "ORD_BIG": 50_000, "ORD_TINY": 80_000, "AFF1": 120_000, "DEF1": 2_000_000, "EXTRA1": 30_000}
+    data = MonthlyData(
+        universe=ids,
+        quotes={
+            e: [
+                _q(d0, int(px * (0.9 if e == "AFF1" else 1.0))),
+                _q(as_of, px),
+                _q(d1, px),
+                _q(d2, int(px * 1.05)),
+            ]
+            for e, px in pxs.items()
+        },
+        index={d0: Decimal(2500), as_of: Decimal(2500), d1: Decimal(2500), d2: Decimal(2600)},
+        company_names={e: e for e in ids},
+        holdings=[
+            EquityHoldingNode(holding_id="H1", holder_entity_id="FIN1", target_entity_id="AFF1", stake_pct=35.0, relation_type="SUB", rcept_no="20260331000001", match_stage="EXACT", valid_from=date(2026, 3, 31)),
+        ],
+        filings=[
+            {"receipt": "20260515000001", "entity_id": "AFF1", "published_on": date(2026, 5, 15), "title": "주요사항보고서(전환사채권발행결정)", "company_name": "AFF1", "stock_code": "000004"},
+            {"receipt": "20260520000002", "entity_id": "AFF1", "published_on": date(2026, 5, 20), "title": "[기재정정]주요사항보고서(전환사채권발행결정)", "company_name": "AFF1", "stock_code": "000004"},
+        ],
+        industries=[{"entity_id": e, "observed_on": None, "induty_code": "64100", "industry_name": "금융"} for e in ids],
+        financials=[
+            {"entity_id": "ORD_BIG", "bsns_year": 2025, "reprt_code": "11011", "period_label": "2025-연간(4Q)", "fs_div": "CFS", "rcept_no": "20260320000001", "disclosed_date": "2026-03-20", "revenue_krw": 1_000_000_000_000},
+            {"entity_id": "ORD_TINY", "bsns_year": 2025, "reprt_code": "11011", "period_label": "2025-연간(4Q)", "fs_div": "CFS", "rcept_no": "20260320000002", "disclosed_date": "2026-03-20", "revenue_krw": 10_000_000_000_000},
+        ],
+        supply_orders=[
+            {"contract_key": "BIG", "rcept_no": "20260520000010", "supplier_entity_id": "ORD_BIG", "supplier_name": "ORD_BIG", "buyer_name": "해외", "item": "플랜트", "amount_krw": 300_000_000_000, "disclosed_from": "2026-05-20", "disclosed_to": None},
+            {"contract_key": "TINY", "rcept_no": "20260520000011", "supplier_entity_id": "ORD_TINY", "supplier_name": "ORD_TINY", "buyer_name": "국내", "item": "소액", "amount_krw": 200_000_000_000, "disclosed_from": "2026-05-20", "disclosed_to": None},
+        ],
+    )
+    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=0.25, include_financials=True)
+    cs_map = {x["entity_id"]: x for x in payload["ontology"]["company_summaries"]}
+    # 1) 전 종목(6/6) 포함 (비수주 금융주 FIN1 포함) + 계열사 모멘텀 + 업종 상대강도 존재
+    assert set(cs_map) == set(ids)
+    assert cs_map["FIN1"]["affiliate_peer_1m_ret_pct"] is not None
+    assert cs_map["FIN1"]["rel_vs_sector_1m_pct"] is not None
+    assert cs_map["FIN1"]["linked_risk_events"] == 1
+    # 2) 연매출 30% 수주는 포함(비율·신규금액 기재), 연매출 2% 소규모 수주는 제외
+    assert cs_map["ORD_BIG"]["recent_3m_supply_orders"]["orders_to_annual_rev_pct"] == 30.0
+    assert cs_map["ORD_BIG"]["recent_3m_supply_orders"]["fresh_30d_eok"] == 3000.0
+    assert "recent_3m_supply_orders" not in cs_map["ORD_TINY"]
+    # 3) 기재정정 중복 제거(2건->1건) + RISK 태깅
+    le = payload["ontology"]["linked_events"]
+    assert len(le) == 1 and le[0]["signal"] == "RISK" and le[0]["receipt"] == "20260520000002"
+    # 4) K=5 현금통제 시 200만 원 초고가주(DEF1)가 Top-5에 있어도 순위(rank_cost=10) 훼손 없이 체결
+    from src.backtest.cash_matched_sim import Selection, SelectionPlan
+
+    def top5_planner(p: dict) -> tuple[SelectionPlan, dict]:
+        return SelectionPlan(selections=[
+            Selection(entity_id=e, rationale="test", cited_evidence=[f"PRICE:{e}"]) for e in ids
+        ]), {"model": "mock"}
+
+    cm = simulate_cash_matched(
+        data, top5_planner, Decimal("0.0025"), model="mock", mode="mock",
+        decision_dates=(d1, d2), initial_cash=Decimal("50000000"),
+        target_cash=Decimal("0.20"), pick_count=5,
+    )
+    assert cm["exact_topk_rounds"] == {"ontology": 1, "no_ontology": 1}
+    assert cm["max_rebalance_cash_gap_pp"] <= 0.5
+    assert "kospi" in cm["comparison"] and "equal_weight" in cm["comparison"]
+
+    # 5) 2단계 온톨로지 리랭커: RISK 연결 악재가 있는 FIN1을 1위에서 강등하고 무결한 EXTRA1을 승격
+    from src.backtest.cash_matched_sim import _mock_rerank
+
+    cm_rr = simulate_cash_matched(
+        data, top5_planner, Decimal("0.0025"), model="mock", mode="mock",
+        decision_dates=(d1, d2), initial_cash=Decimal("50000000"),
+        target_cash=Decimal("0.20"), pick_count=5, rerank_planner=_mock_rerank,
+    )
+    assert cm_rr["ontology_rerank"] is True
+    ont_held = {p["entity_id"] for p in cm_rr["timeline"][0]["agents"]["ontology"]["portfolio"]["positions"]}
+    no_held = {p["entity_id"] for p in cm_rr["timeline"][0]["agents"]["no_ontology"]["portfolio"]["positions"]}
+    assert "FIN1" in no_held and "FIN1" not in ont_held and "EXTRA1" in ont_held

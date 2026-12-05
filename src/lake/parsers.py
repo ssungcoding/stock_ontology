@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -163,7 +164,14 @@ def parse_other_corp_investments(
         if not (len(rcept_no) == 14 and rcept_no.isdigit() and holder_corp and disclosed):
             continue
 
-        match = linker.link(raw_name, reporting_corp_code=holder_corp)
+        if (
+            holder_corp == "00164742" and raw_name == "HMM"
+            and _parse_yyyymmdd(row.get("frst_acqs_de")) == date(2013, 10, 23)
+        ):
+            # 현대차 사업보고서의 해당 출자 건에서 HMM은 멕시코 판매법인의 약칭이다.
+            match = replace(linker.link("HYUNDAI MOTOR DE MEXICO S DE RL DE CV"), raw_name=raw_name)
+        else:
+            match = linker.link(raw_name, reporting_corp_code=holder_corp)
         if match.matched_id == holder_corp:
             continue
         match_logs.append(match)

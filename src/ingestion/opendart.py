@@ -159,10 +159,10 @@ class OpenDartClient:
         bgn_de: str,
         end_de: str,
         page_count: int = 100,
-        max_pages: int = 10,
     ) -> list[dict[str, Any]]:
         all_rows: list[dict[str, Any]] = []
-        for page_no in range(1, max_pages + 1):
+        page_no = 1
+        while True:
             payload = self._get_payload(
                 "list.json",
                 {
@@ -176,9 +176,11 @@ class OpenDartClient:
             rows = payload.get("list", [])
             all_rows.extend(rows)
             total_page = int(payload.get("total_page") or 1)
-            if page_no >= total_page or not rows:
-                break
-        return all_rows
+            if page_no >= total_page:
+                return all_rows
+            if not rows:
+                raise RuntimeError(f"OpenDART 공시 페이지 누락: {corp_code} {page_no}/{total_page}")
+            page_no += 1
 
     def fetch_periodic(
         self, endpoint: str, corp_code: str, bsns_year: str, reprt_code: str = "11011"

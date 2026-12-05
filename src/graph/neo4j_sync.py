@@ -398,6 +398,7 @@ class Neo4jGraphStore:
                     f"MERGE (ct:{label} {{contract_id: $contract_id}}) "
                     "SET ct.contract_key = $contract_key, ct.rcept_no = $rcept_no, "
                     "ct.amount_krw = $amount_krw, ct.equity_ratio_pct = $equity_ratio_pct, "
+                    "ct.counterparty_relation = $counterparty_relation, "
                     "ct.creditor_name = $creditor_name, ct.match_stage = $match_stage, "
                     "ct.parse_status = $parse_status, "
                     "ct.valid_from = date($valid_from), "

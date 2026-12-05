@@ -22,6 +22,7 @@ from ontology.validator import (
     SupplyContractNode,
 )
 from src.db_repo import LocalFileRepository
+from src.ingestion.opendart import classify_report_nm
 from src.lake.contract_parser import induty_code_to_name
 
 RELATIONS = ("equity", "shared_executives", "debt_guarantees", "money_loans", "supply", "collateral")
@@ -36,6 +37,11 @@ _NOISE_DISCLOSURE_RE = re.compile(
     r"주식매수선택권|기업지배구조보고서|지속가능경영보고서|최대주주등소유주식변동신고서"
 )
 _ADVERSE_EVENT_CODES = {"REHAB_FILING", "AUDIT_NON_CLEAN", "PAID_IN_CAPITAL", "DILUTIVE_CB_BW", "MERGER_SPLIT"}
+_POSITIVE_EVENT_CODES = {"MAJOR_CONTRACT", "TREASURY_BURN", "DIVIDEND"}
+# 자본희석·신용부실 핵심 악재만 RISK로 분류 (대기업 일상 상사소송·중대재해 오탐 차단)
+_RISK_TITLE_RE = re.compile(r"유상증자|전환사채|신주인수권부사채|교환사채|회생|감사의견|횡령|배임|부도|거래정지")
+_POSITIVE_TITLE_RE = re.compile(r"공급계약|주식소각|자기주식취득|배당|잠정\)실적|잠정실적")
+_AMEND_PREFIX_RE = re.compile(r"^(\[[^\]]+\]\s*)+")
 _LINKED_FILING_KEYWORDS = (
     "잠정)실적", "잠정실적", "공급계약", "채무보증", "금전대여", "담보제공",
     "유상증자", "전환사채", "신주인수권부사채", "주식소각", "자기주식", "배당",
@@ -50,6 +56,16 @@ class Quote:
     raw_close: Decimal
     tradable: bool
     return_pct: float | None = None
+
+
+@dataclass(frozen=True)
+class _LinkedRelation:
+    source: str
+    label: str
+    receipts: tuple[str, ...]
+    adverse_only: bool
+    available_from: date
+    equity_path: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -382,7 +398,9 @@ def build_decision_input(
         "market": market, "portfolio": portfolio,
         "recent_disclosures": compact_disclosures,
     }
-    if include_financials and data.financials:
+    latest_annual_rev_eok: dict[str, tuple[date, float]] = {}
+    latest_ann_rev_fallback_eok: dict[str, float] = {}
+    if data.financials:
         latest_fin: dict[str, dict[str, Any]] = {}
         latest_shares: dict[str, tuple[date, int]] = {}
         for rec in data.financials:
@@ -390,6 +408,12 @@ def build_decision_input(
             disc = _as_date(rec.get("disclosed_date"))
             if eid not in universe or disc is None or disc > as_of:
                 continue
+            if str(rec.get("reprt_code") or "") == "11011" and rec.get("revenue_krw"):
+                rev_e = _eok(rec.get("revenue_krw"))
+                if rev_e and rev_e > 0:
+                    prev_ar = latest_annual_rev_eok.get(eid)
+                    if prev_ar is None or disc >= prev_ar[0]:
+                        latest_annual_rev_eok[eid] = (disc, rev_e)
             sh = rec.get("shares_outstanding")
             if sh and int(sh) > 0:
                 prev_sh = latest_shares.get(eid)
@@ -419,6 +443,7 @@ def build_decision_input(
                     "_eps_krw": rec.get("eps_krw"),
                     "_bps_krw": rec.get("bps_krw"),
                     "_dps_krw": rec.get("dps_krw"),
+                    "_source": rec.get("source"),
                 }
         quarter_scale = {"11013": 4.0, "11012": 2.0, "11014": 4.0 / 3.0, "11011": 1.0}
         fin_rows: list[dict[str, Any]] = []
@@ -431,10 +456,15 @@ def build_decision_input(
             eps_krw = item.pop("_eps_krw", None)
             bps_krw = item.pop("_bps_krw", None)
             dps_krw = item.pop("_dps_krw", None)
+            src_name = str(item.pop("_source", "") or "")
             rc = item.pop("reprt_code", None)
             px = market_by_id.get(eid, {}).get("last_close_krw")
             sh_pair = latest_shares.get(eid)
-            scale = quarter_scale.get(str(rc or "11011"), 1.0)
+            # 네이버 분기 행(eps_krw 보유)은 단독 1개 분기(×4), OpenDART 반기/3분기는 누적(×2, ×4/3)
+            is_standalone_q = str(rc or "11011") != "11011" and (src_name == "naver" or eps_krw is not None)
+            scale = 4.0 if is_standalone_q else quarter_scale.get(str(rc or "11011"), 1.0)
+            if item.get("revenue_eok") and item["revenue_eok"] > 0:
+                latest_ann_rev_fallback_eok[eid] = round(float(item["revenue_eok"]) * scale, 1)
             if px and px > 0:
                 if sh_pair:
                     mcap = float(px) * sh_pair[1]
@@ -444,7 +474,6 @@ def build_decision_input(
                 elif sh_pair and eq_krw and eq_krw > 0:
                     item["pbr"] = round(float(px) * sh_pair[1] / float(eq_krw), 2)
                 if eps_krw and eps_krw > 0:
-                    # 네이버 분기 EPS는 단독 분기치(×4), 연간 EPS는 연간치(×1)
                     ann_eps = float(eps_krw) * (1.0 if str(rc) == "11011" else 4.0)
                     item["per"] = round(float(px) / ann_eps, 2) if ann_eps > 0 else None
                 elif sh_pair and net_krw and net_krw > 0:
@@ -453,15 +482,16 @@ def build_decision_input(
                 if dps_krw and dps_krw > 0 and str(rc) == "11011":
                     item["div_yield_pct"] = round(float(dps_krw) / float(px) * 100.0, 2)
             fin_rows.append(item)
-        decision["financials"] = fin_rows
+        if include_financials:
+            decision["financials"] = fin_rows
     if not with_ontology:
         return decision
 
     by_type: dict[str, list[dict[str, Any]]] = {kind: [] for kind in RELATIONS}
-    # 방향성 고신호 연결 이벤트 탐색용 인접리스트: universe_target -> [(source_entity, relation_desc, edge_receipts, adverse_only)]
-    neighbors: dict[str, list[tuple[str, str, tuple[str, ...], bool]]] = defaultdict(list)
+    neighbors: dict[str, list[_LinkedRelation]] = defaultdict(list)
 
-    def add(kind: str, left: str, right: str, receipts: tuple[str, ...], known_since: date, **fields: Any) -> None:
+    def add(kind: str, left: str, right: str, receipts: tuple[str, ...], known_since: date,
+            *, effective_from: date | None = None, **fields: Any) -> None:
         if left == right or (left not in universe and right not in universe):
             return
         proof_dates = [all_receipt_days.get(receipt) or _receipt_day(receipt) for receipt in receipts]
@@ -486,37 +516,51 @@ def build_decision_input(
             by_type[kind].append(row_f)
 
             ev_t = tuple(row_f["evidence"])
+            available = max(published, effective_from or published)
             if kind == "equity":
                 stake = float(fields.get("stake_pct") or 0.0)
                 if stake >= 20.0:
                     # 자회사(right) -> 지배 모회사(left): 전체 주요 이벤트 전이
                     if left in universe:
-                        neighbors[left].append((right, f"자회사 지분 {stake:g}%", ev_t, False))
+                        neighbors[left].append(_LinkedRelation(right, f"자회사 지분 {stake:g}%", ev_t, False, available, ((left, right),)))
                     # 모회사(left) -> 자회사(right): 중대 악재만 역전이
                     if right in universe:
-                        neighbors[right].append((left, f"모회사 지분 {stake:g}%", ev_t, True))
+                        neighbors[right].append(_LinkedRelation(left, f"모회사 지분 {stake:g}%", ev_t, True, available, ((left, right),)))
             elif kind in ("debt_guarantees", "money_loans", "collateral"):
                 # 단방향 신용 전이: 채무자/차입자(right) -> 보증인/대여자(left)
                 if left in universe:
                     amt_s = f" {_eok(fields['amount_krw'])}억" if fields.get("amount_krw") else ""
-                    neighbors[left].append((right, f"{kind}{amt_s}", ev_t, False))
+                    neighbors[left].append(_LinkedRelation(right, f"{kind}{amt_s}", ev_t, False, available))
             elif kind == "supply":
-                # 공급망 양방향 (거래처 <-> 공급사)
-                if left in universe:
-                    neighbors[left].append((right, "공급계약 거래처", ev_t, False))
-                if right in universe:
-                    neighbors[right].append((left, "공급계약 공급사", ev_t, False))
+                # 핵심 공급망(1,000억 이상)만 양방향 전이 (소액 납품사 노이즈 차단)
+                amt = fields.get("amount_krw") or 0
+                if amt >= 100_000_000_000:
+                    if left in universe:
+                        neighbors[left].append(_LinkedRelation(right, "공급계약 거래처", ev_t, False, available))
+                    if right in universe:
+                        neighbors[right].append(_LinkedRelation(left, "공급계약 공급사", ev_t, False, available))
             elif kind == "shared_executives":
                 # 상근 사내임원 겸직은 중대 악재 전이만 허용
                 if left in universe:
-                    neighbors[left].append((right, "상근임원 겸직", ev_t, True))
+                    neighbors[left].append(_LinkedRelation(right, "상근임원 겸직", ev_t, True, available))
                 if right in universe:
-                    neighbors[right].append((left, "상근임원 겸직", ev_t, True))
+                    neighbors[right].append(_LinkedRelation(left, "상근임원 겸직", ev_t, True, available))
 
-    for holding in data.holdings:
-        if holding.valid_from <= as_of and (holding.valid_to is None or as_of <= holding.valid_to):
-            add("equity", holding.holder_entity_id, holding.target_entity_id, (holding.rcept_no,),
-                holding.valid_from, stake_pct=holding.stake_pct)
+    holding_history: dict[tuple[str, str], list[tuple[date, EquityHoldingNode]]] = defaultdict(list)
+    verified_holdings: list[tuple[date, EquityHoldingNode]] = []
+    for h in data.holdings:
+        proof_day = all_receipt_days.get(h.rcept_no) or _receipt_day(h.rcept_no)
+        if h.match_stage == "MANUAL_REVIEW" or proof_day is None:
+            continue
+        available = max(proof_day, h.valid_from)
+        if available > as_of or (h.valid_to and h.valid_to < window_start):
+            continue
+        holding_history[h.holder_entity_id, h.target_entity_id].append((available, h))
+        if h.valid_to is None or h.valid_to >= as_of:
+            verified_holdings.append((available, h))
+    for _, holding in verified_holdings:
+        add("equity", holding.holder_entity_id, holding.target_entity_id, (holding.rcept_no,),
+            holding.valid_from, stake_pct=holding.stake_pct)
 
     executives: dict[str, dict[str, ExecutiveTenureEdge]] = defaultdict(dict)
     for tenure in data.tenures:
@@ -540,19 +584,28 @@ def build_decision_input(
         ):
             kind = {"DEBT_GUARANTEE": "debt_guarantees", "MONEY_LOAN": "money_loans", "COLLATERAL": "collateral"}[c.contract_type]
             add(kind, c.provider_entity_id, c.counterparty_entity_id, (c.rcept_no,), c.disclosed_from,
-                amount_krw=c.amount_krw, equity_ratio_pct=c.equity_ratio_pct)
+                effective_from=c.valid_from, amount_krw=c.amount_krw, equity_ratio_pct=c.equity_ratio_pct,
+                counterparty_relation=c.counterparty_relation)
     for c in data.supply:
         if c.active_on(as_of):
             add("supply", c.supplier.entity_id, c.buyer.entity_id, (c.rcept_no,), c.disclosed_from,
-                amount_krw=c.amount_krw, item=c.item)
+                effective_from=c.valid_from, amount_krw=c.amount_krw, item=c.item)
 
-    # 중요도(지분율·금액·자기자본비율) + 최신성 기준으로 슬림화 (equity 3건, 그 외 4건)
-    per_kind_cap = {"equity": 3, "shared_executives": 3, "debt_guarantees": 4, "money_loans": 4, "supply": 4, "collateral": 4}
+    # 중요도(지분율·금액·자기자본비율) + 최신성 기준으로 슬림화 (LLM 주의력 분산 방지: 종목당 상위 2건)
+    per_kind_cap = {"equity": 2, "shared_executives": 2, "debt_guarantees": 2, "money_loans": 2, "supply": 2, "collateral": 2}
     relationship_summary = {}
     for kind, relations in by_type.items():
         cap_k = per_kind_cap[kind]
         selected: dict[tuple, dict] = {}
-        ranked = sorted(relations, key=lambda row: _fact_priority(kind, row, universe, as_of), reverse=True)
+        filtered_rels = relations
+        if kind in ("debt_guarantees", "money_loans", "collateral") and len(relations) > 2:
+            material = [
+                r for r in relations
+                if (float(r.get("equity_ratio_pct") or 0.0) >= 1.0 or float(r.get("amount_krw") or 0.0) >= 50_000_000_000)
+            ]
+            if material:
+                filtered_rels = material
+        ranked = sorted(filtered_rels, key=lambda row: _fact_priority(kind, row, universe, as_of), reverse=True)
         counts: dict[str, int] = defaultdict(int)
         for row in ranked:
             parties = {row["from"], row["to"]} & universe
@@ -562,7 +615,7 @@ def build_decision_input(
                     counts[entity] += 1
         relationship_summary[kind] = {"eligible_count": len(relations), "facts": list(selected.values())}
 
-    # 업종(KSIC 코드 + 한글 업종명) 및 동일 업종 피어 1개월 평균 수익률 산출
+    # 업종(KSIC 코드 + 한글 업종명) 및 동일 업종 피어 1개월 평균·상대강도 산출
     industries: dict[str, dict[str, Any]] = {}
     for row in sorted(data.industries, key=lambda r: r.get("observed_on") or date.min):
         obs = row.get("observed_on")
@@ -578,6 +631,7 @@ def build_decision_input(
 
     industry_rows: list[dict[str, Any]] = []
     sector_peer_map: dict[str, float | None] = {}
+    rel_sector_map: dict[str, float | None] = {}
     for entity in data.universe:
         if entity in industries:
             ind = industries[entity]
@@ -585,6 +639,9 @@ def build_decision_input(
             peers = [val for eid, val in sector_rets.get(code[:2], []) if eid != entity]
             peer_avg = round(sum(peers) / len(peers), 2) if peers else None
             sector_peer_map[entity] = peer_avg
+            r1m = market_by_id.get(entity, {}).get("return_1m_pct")
+            rel_sec = round(float(r1m) - peer_avg, 2) if (r1m is not None and peer_avg is not None) else None
+            rel_sector_map[entity] = rel_sec
             entry: dict[str, Any] = {
                 "entity_id": entity,
                 "induty_code": code,
@@ -594,42 +651,62 @@ def build_decision_input(
                 entry["observed_on"] = ind["observed_on"].isoformat()
             if peer_avg is not None:
                 entry["sector_peer_1m_ret_pct"] = peer_avg
+            if rel_sec is not None:
+                entry["rel_vs_sector_1m_pct"] = rel_sec
             industry_rows.append(entry)
         else:
             industry_rows.append({"entity_id": entity, "induty_code": None})
 
     # 2홉 방향성 핵심 지분(>=20%) 연결 확장: 펀드/투자조합 브리지 차단 + 지배구조(지주->중간지주->손자사, 공통모회사 중대악재)만 허용
-    children_20: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
-    parents_20: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
-    for h in data.holdings:
-        if h.stake_pct < 20.0 or h.valid_from > as_of or (h.valid_to is not None and as_of > h.valid_to):
+    children_20: dict[str, list[tuple[str, float, str, date]]] = defaultdict(list)
+    parents_20: dict[str, list[tuple[str, float, str, date]]] = defaultdict(list)
+    for available, h in verified_holdings:
+        if h.stake_pct < 20.0:
             continue
-        pdt = all_receipt_days.get(h.rcept_no) or _receipt_day(h.rcept_no)
-        if pdt is None or pdt > as_of:
-            continue
-        children_20[h.holder_entity_id].append((h.target_entity_id, h.stake_pct, h.rcept_no))
-        parents_20[h.target_entity_id].append((h.holder_entity_id, h.stake_pct, h.rcept_no))
+        children_20[h.holder_entity_id].append((h.target_entity_id, h.stake_pct, h.rcept_no, available))
+        parents_20[h.target_entity_id].append((h.holder_entity_id, h.stake_pct, h.rcept_no, available))
+
+    # 기업집단·공급망 연결 상장 피어(유니버스 내) 1개월 평균 수익률 집계용 그래프
+    listed_peers: dict[str, set[str]] = defaultdict(set)
+    for eq in by_type["equity"]:
+        if float(eq.get("stake_pct") or 0.0) >= 15.0 and eq["from"] in universe and eq["to"] in universe:
+            listed_peers[eq["from"]].add(eq["to"])
+            listed_peers[eq["to"]].add(eq["from"])
+    for sup in by_type["supply"]:
+        if (sup.get("amount_krw") or 0) >= 100_000_000_000 and sup["from"] in universe and sup["to"] in universe:
+            listed_peers[sup["from"]].add(sup["to"])
+            listed_peers[sup["to"]].add(sup["from"])
 
     for target in data.universe:
-        direct_nbs = {nb for nb, _, _, _ in neighbors.get(target, [])}
+        direct_nbs = {link.source for link in neighbors.get(target, [])}
         # 1) 지주(target) -> 중간지주(mid) -> 손자회사(sub): 손자회사 주요 이벤트 전이
-        for mid, s1, r1 in children_20.get(target, []):
+        for mid, s1, r1, d1 in children_20.get(target, []):
             mid_name, _ = _entity_label(data, mid, latest_identities)
             if _FUND_BRIDGE_RE.search(mid_name or ""):
                 continue
-            for sub, s2, r2 in children_20.get(mid, []):
+            for sub, s2, r2, d2 in children_20.get(mid, []):
                 if sub != target and sub not in direct_nbs:
                     direct_nbs.add(sub)
-                    neighbors[target].append((sub, f"2홉 손자회사({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), False))
+                    neighbors[target].append(_LinkedRelation(
+                        sub, f"2홉 손자회사({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), False,
+                        max(d1, d2), ((target, mid), (mid, sub)),
+                    ))
+                if sub != target and sub in universe:
+                    listed_peers[target].add(sub)
         # 2) 동일 지주사(mid) 아래 핵심 자매사(sib): 중대 악재(ADVERSE)만 전이 (펀드/조합 공동출자 차단)
-        for mid, s1, r1 in parents_20.get(target, []):
+        for mid, s1, r1, d1 in parents_20.get(target, []):
             mid_name, _ = _entity_label(data, mid, latest_identities)
             if _FUND_BRIDGE_RE.search(mid_name or ""):
                 continue
-            for sib, s2, r2 in children_20.get(mid, []):
+            for sib, s2, r2, d2 in children_20.get(mid, []):
                 if sib != target and sib not in direct_nbs:
                     direct_nbs.add(sib)
-                    neighbors[target].append((sib, f"2홉 동일그룹({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), True))
+                    neighbors[target].append(_LinkedRelation(
+                        sib, f"2홉 동일그룹({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), True,
+                        max(d1, d2), ((mid, target), (mid, sib)),
+                    ))
+                if sib != target and sib in universe:
+                    listed_peers[target].add(sib)
 
     # 1~2홉 연결 계열사·거래처의 고신호 공시 및 구조화 이벤트 전이(linked_events)
     recent_ext_filings: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -643,12 +720,18 @@ def build_decision_input(
         ):
             recent_ext_filings[row["entity_id"]].append(row)
 
-    linked_events: list[dict[str, Any]] = []
-    seen_linked: set[tuple[str, str]] = set()
-    linked_count_by_target: dict[str, int] = defaultdict(int)
+    def _classify_signal(ev_code: str | None, title: str) -> str:
+        if ev_code in _ADVERSE_EVENT_CODES or _RISK_TITLE_RE.search(title):
+            return "RISK"
+        if ev_code in _POSITIVE_EVENT_CODES or _POSITIVE_TITLE_RE.search(title):
+            return "POSITIVE"
+        return "NEUTRAL"
+
+    linked_events_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     for target in data.universe:
         t_name = market_by_id[target]["name"] or target
-        for nb_id, rel_tag, edge_ev, adverse_only in neighbors.get(target, []):
+        for link in neighbors.get(target, []):
+            nb_id = link.source
             if nb_id == target:
                 continue
             nb_filings = recent_ext_filings.get(nb_id, [])
@@ -656,89 +739,215 @@ def build_decision_input(
                 continue
             nb_name, _ = _entity_label(data, nb_id, latest_identities)
             for fl in nb_filings:
+                # 지주사·모회사가 타 자회사 공시를 단순 전달하는 중복 공시는 연결 원공시에서 제외
+                compact_title = fl["title"].replace(" ", "")
+                if "자회사의주요경영사항" in compact_title or "종속회사의주요경영사항" in compact_title:
+                    continue
+                inferred_code, is_corr = classify_report_nm(fl["title"])
                 ev_code = event_code_by_rcept.get(fl["receipt"])
-                if adverse_only and ev_code not in _ADVERSE_EVENT_CODES:
+                if ev_code is None and not is_corr and inferred_code:
+                    ev_code = inferred_code
+                sig = _classify_signal(ev_code or inferred_code, fl["title"])
+                if link.adverse_only and sig != "RISK":
                     continue
-                key_le = (target, fl["receipt"])
-                if key_le in seen_linked:
-                    continue
-                seen_linked.add(key_le)
-                linked_count_by_target[target] += 1
-                linked_events.append({
+                rel_tag, edge_ev = link.label, link.receipts
+                event_day = fl["published_on"]
+                if event_day < link.available_from:
+                    # shortcut: restore prior equity disclosures only, expand when other relations need version history.
+                    historical = []
+                    for pair in link.equity_path:
+                        eligible = [(known, h) for known, h in holding_history[pair]
+                                    if known <= event_day and (h.valid_to is None or h.valid_to >= event_day)]
+                        old = max(eligible, key=lambda row: (row[0], row[1].valid_from, row[1].rcept_no), default=None)
+                        if old is not None and old[1].stake_pct >= 20:
+                            historical.append(old[1])
+                    if not historical or len(historical) != len(link.equity_path):
+                        continue
+                    edge_ev = tuple(h.rcept_no for h in historical)
+                    if len(historical) == 1:
+                        rel_tag = f"{rel_tag.split(' 지분')[0]} 지분 {historical[0].stake_pct:g}%"
+                    else:
+                        stakes = "→".join(f"{h.stake_pct:g}%" for h in historical)
+                        rel_tag = f"{rel_tag.split('(')[0]}(공시 당시 지분 {stakes})"
+                stem = _AMEND_PREFIX_RE.sub("", fl["title"]).strip()[:24]
+                dedup_token = fl["receipt"] if (ev_code == "MAJOR_CONTRACT" and not is_corr) else (ev_code or inferred_code or stem)
+                dedup_key = (target, nb_id, dedup_token)
+                cand = {
                     "target_entity_id": target,
                     "target_name": t_name,
                     "source_entity_id": nb_id,
                     "source_name": nb_name or fl.get("company_name") or nb_id,
                     "relation": rel_tag,
+                    "signal": sig,
                     "date": fl["published_on"].isoformat(),
                     "event_code": ev_code,
+                    "is_correction": is_corr,
                     "title": fl["title"],
                     "receipt": fl["receipt"],
                     "edge_evidence": list(edge_ev),
-                })
-    # 외부 계열사 이벤트 > 구조화 악재/호재 이벤트 > 최신일 순으로 상위 30건 정선
-    linked_events.sort(
-        key=lambda r: (
+                }
+                prev_ev = linked_events_map.get(dedup_key)
+                if prev_ev is None or (cand["date"], cand["receipt"]) > (prev_ev["date"], prev_ev["receipt"]):
+                    linked_events_map[dedup_key] = cand
+
+    all_linked = list(linked_events_map.values())
+    def _le_sort_key(r: dict[str, Any]) -> tuple:
+        is_direct = "2홉" not in r["relation"]
+        return (
+            is_direct,
             r["source_entity_id"] not in universe,
-            r["event_code"] in _ADVERSE_EVENT_CODES,
             r["event_code"] is not None,
+            not r.get("is_correction", False),
             r["date"],
             r["receipt"],
-        ),
-        reverse=True,
-    )
-    linked_events = linked_events[:30]
+        )
+    risk_le = sorted([r for r in all_linked if r["signal"] == "RISK"], key=_le_sort_key, reverse=True)
+    pos_le = sorted([r for r in all_linked if r["signal"] == "POSITIVE"], key=_le_sort_key, reverse=True)
+    neu_le = sorted([r for r in all_linked if r["signal"] == "NEUTRAL"], key=_le_sort_key, reverse=True)
+    # RISK 15건 + POSITIVE 15건 균형 정선 (잔여 슬롯은 다른 축으로 보충, 총 30건)
+    linked_events = risk_le[:15] + pos_le[:15]
+    if len(linked_events) < 30:
+        used = {(r["target_entity_id"], r["receipt"]) for r in linked_events}
+        for pool in (risk_le[15:], pos_le[15:], neu_le):
+            for r in pool:
+                if len(linked_events) >= 30:
+                    break
+                if (r["target_entity_id"], r["receipt"]) not in used:
+                    used.add((r["target_entity_id"], r["receipt"]))
+                    linked_events.append(r)
 
-    # 종목별 핵심 온톨로지 집계 요약 (익명 대형수주 포함 최근 90일 수주 모멘텀 + 신용보증 합계)
+    linked_pos_by_target: dict[str, int] = defaultdict(int)
+    linked_risk_by_target: dict[str, int] = defaultdict(int)
+    for le in linked_events:
+        if le["signal"] == "RISK":
+            linked_risk_by_target[le["target_entity_id"]] += 1
+        elif le["signal"] == "POSITIVE":
+            linked_pos_by_target[le["target_entity_id"]] += 1
+
+    # 종목별 핵심 온톨로지 집계 요약 (전 50종목 균형 커버: 업종/계열사 상대강도 + 연매출 대비 실질 수주 + 중대 우발채무)
     order_window = as_of - timedelta(days=90)
+    fresh_order_window = as_of - timedelta(days=30)
     orders_by_sup: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    revisions_by_sup: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    filing_titles = {r["receipt"]: r["title"] for r in filings}
     for od in data.supply_orders:
         sup_id = str(od.get("supplier_entity_id") or "")
         if sup_id not in universe:
             continue
         df = _as_date(od.get("disclosed_from"))
-        dt = _as_date(od.get("disclosed_to"))
-        if df is None or df > as_of or (dt is not None and as_of > dt):
+        if df is None or not order_window <= df <= as_of:
             continue
-        if df >= order_window:
+        receipt = str(od.get("rcept_no") or "")
+        change = od.get("change")
+        if change is None:
+            # Older ledgers lack a change type. Corrections cannot create new orders.
+            title = filing_titles.get(receipt, "")
+            key = str(od.get("contract_key") or receipt)
+            revision = (len(key) == 14 and key.isdigit() and key != receipt) or any(
+                word in title for word in ("정정", "첨부추가", "해지", "철회", "취소")
+            )
+            change = "AMEND" if revision else "NEW"
+        if change == "NEW":
             orders_by_sup[sup_id].append(od)
+        else:
+            revisions_by_sup[sup_id].append(od)
 
     credit_sum_eok: dict[str, float] = defaultdict(float)
     credit_eq_pct: dict[str, float] = defaultdict(float)
+    sub_credit_eq_pct: dict[str, float] = defaultdict(float)
+    ext_credit_eq_pct: dict[str, float] = defaultdict(float)
+    unknown_credit_eq_pct: dict[str, float] = defaultdict(float)
+    controlling_pairs = {
+        (h.holder_entity_id, h.target_entity_id)
+        for _, h in verified_holdings if h.stake_pct >= 50.0
+    }
     for kind in ("debt_guarantees", "money_loans"):
         for f in by_type[kind]:
-            if f["from"] in universe:
+            prov = f["from"]
+            cp = f["to"]
+            if prov in universe:
                 if f.get("amount_krw"):
-                    credit_sum_eok[f["from"]] += float(f["amount_krw"]) / 100_000_000
-                if f.get("equity_ratio_pct"):
-                    credit_eq_pct[f["from"]] += float(f["equity_ratio_pct"])
+                    credit_sum_eok[prov] += float(f["amount_krw"]) / 100_000_000
+                eq_p = float(f.get("equity_ratio_pct") or 0.0)
+                if eq_p > 0:
+                    credit_eq_pct[prov] += eq_p
+                    relation = re.sub(r"\s+", "", str(f.get("counterparty_relation") or ""))
+                    if relation in {"관계없음", "관계없슴", "해당사항없음", "해당없음", "제3자", "타인", "비계열회사"}:
+                        ext_credit_eq_pct[prov] += eq_p
+                    elif relation in {"자회사", "종속회사", "손자회사", "해외자회사", "해외종속회사", "국내자회사"} or (prov, cp) in controlling_pairs:
+                        sub_credit_eq_pct[prov] += eq_p
+                    else:
+                        unknown_credit_eq_pct[prov] += eq_p
 
     company_summaries: list[dict[str, Any]] = []
     for entity in data.universe:
         ord_list = orders_by_sup.get(entity, [])
         c_eok = round(credit_sum_eok.get(entity, 0.0), 1)
         c_pct = round(credit_eq_pct.get(entity, 0.0), 2)
-        le_cnt = linked_count_by_target.get(entity, 0)
-        if not (ord_list or c_eok > 0 or le_cnt > 0):
-            continue
+        sub_c_pct = round(sub_credit_eq_pct.get(entity, 0.0), 2)
+        ext_c_pct = round(ext_credit_eq_pct.get(entity, 0.0), 2)
+        pos_cnt = linked_pos_by_target.get(entity, 0)
+        risk_cnt = linked_risk_by_target.get(entity, 0)
+
+        aff_rets = [
+            float(market_by_id[nb]["return_1m_pct"])
+            for nb in listed_peers.get(entity, ())
+            if nb in market_by_id and market_by_id[nb].get("return_1m_pct") is not None
+        ]
+        aff_avg = round(sum(aff_rets) / len(aff_rets), 2) if aff_rets else None
+
         summary: dict[str, Any] = {
             "entity_id": entity,
             "name": market_by_id[entity]["name"],
             "industry_name": (industries[entity].get("industry_name") if entity in industries else None),
             "sector_peer_1m_ret_pct": sector_peer_map.get(entity),
-            "linked_affiliate_events_count": le_cnt,
+            "rel_vs_sector_1m_pct": rel_sector_map.get(entity),
         }
-        if c_eok > 0:
+        if aff_avg is not None:
+            summary["affiliate_peer_1m_ret_pct"] = aff_avg
+            summary["affiliate_peers_count"] = len(aff_rets)
+        if risk_cnt > 0:
+            summary["linked_risk_events"] = risk_cnt
+        if pos_cnt > 0:
+            summary["linked_positive_events"] = pos_cnt
+        if c_pct >= 10.0:
             summary["active_credit_exposure_eok"] = c_eok
             summary["active_credit_equity_ratio_sum_pct"] = c_pct
+            summary["external_credit_eq_pct"] = ext_c_pct
+            summary["subsidiary_credit_eq_pct"] = sub_c_pct
+            summary["unclassified_credit_eq_pct"] = round(unknown_credit_eq_pct.get(entity, 0.0), 2)
         if ord_list:
-            ord_sorted = sorted(ord_list, key=lambda x: float(x.get("amount_krw") or 0), reverse=True)
             total_ord_eok = round(sum(float(x.get("amount_krw") or 0) for x in ord_list) / 100_000_000, 1)
-            summary["recent_3m_supply_orders"] = {
-                "count": len(ord_list),
-                "total_eok": total_ord_eok,
-                "top_items": [str(x.get("item") or x.get("buyer_name") or "")[:40] for x in ord_sorted[:3]],
-                "evidence": list(dict.fromkeys(str(x["rcept_no"]) for x in ord_sorted[:5] if x.get("rcept_no"))),
+            fresh_30d_eok = round(
+                sum(
+                    float(x.get("amount_krw") or 0)
+                    for x in ord_list
+                    if (_as_date(x.get("disclosed_from")) or date.min) >= fresh_order_window
+                ) / 100_000_000,
+                1,
+            )
+            ann_rev = (latest_annual_rev_eok[entity][1] if entity in latest_annual_rev_eok else latest_ann_rev_fallback_eok.get(entity))
+            ord_rev_pct = round(total_ord_eok / ann_rev * 100.0, 1) if (ann_rev and ann_rev > 0) else None
+            # 연매출 대비 10% 미만 소규모 수주는 서사 착시 방지를 위해 요약 제외 (매출 미확보 시만 유지)
+            is_material = (ord_rev_pct is None) or (ord_rev_pct >= 10.0)
+            if is_material:
+                ord_sorted = sorted(ord_list, key=lambda x: float(x.get("amount_krw") or 0), reverse=True)
+                ord_obj: dict[str, Any] = {
+                    "count": len(ord_list),
+                    "total_eok": total_ord_eok,
+                    "fresh_30d_eok": fresh_30d_eok,
+                    "evidence": list(dict.fromkeys(str(x["rcept_no"]) for x in ord_sorted[:3] if x.get("rcept_no"))),
+                }
+                if ord_rev_pct is not None:
+                    ord_obj["orders_to_annual_rev_pct"] = ord_rev_pct
+                summary["recent_3m_supply_orders"] = ord_obj
+        revisions = revisions_by_sup.get(entity, [])
+        if revisions:
+            deltas = [x["change_amount_krw"] for x in revisions if x.get("change_amount_krw") is not None]
+            summary["recent_3m_supply_revisions"] = {
+                "count": len(revisions), "unpriced_count": len(revisions) - len(deltas),
+                "net_change_eok": _eok(sum(deltas)) if deltas else None,
+                "evidence": list(dict.fromkeys(str(x["rcept_no"]) for x in revisions if x.get("rcept_no"))),
             }
         company_summaries.append(summary)
 
@@ -749,3 +958,52 @@ def build_decision_input(
         "company_summaries": company_summaries,
     }
     return decision
+
+
+def build_candidate_ontology_dossier(
+    full_ontology_payload: dict[str, Any], candidate_ids: list[str],
+) -> dict[str, Any]:
+    """2단계 온톨로지 리랭커용 초경량 후보별 기업관계 도시에(~10~15KB, PIT 누수 0%)."""
+    cand_set = set(candidate_ids)
+    rank_idx = {eid: idx + 1 for idx, eid in enumerate(candidate_ids)}
+    m_map = {row["entity_id"]: row for row in full_ontology_payload.get("market") or ()}
+    f_map = {row["entity_id"]: row for row in full_ontology_payload.get("financials") or ()}
+    onto = full_ontology_payload.get("ontology") or {}
+    cs_map = {row["entity_id"]: row for row in onto.get("company_summaries") or ()}
+
+    candidates: list[dict[str, Any]] = []
+    for eid in candidate_ids:
+        if eid not in m_map:
+            continue
+        item: dict[str, Any] = {
+            "base_rank": rank_idx[eid],
+            "entity_id": eid,
+            "market": m_map[eid],
+        }
+        if eid in f_map:
+            item["financials"] = f_map[eid]
+        if eid in cs_map:
+            item["ontology_summary"] = cs_map[eid]
+        candidates.append(item)
+
+    filtered_rels: dict[str, list[dict[str, Any]]] = {}
+    for kind in RELATIONS:
+        facts = [
+            f for f in (onto.get(kind) or {}).get("facts") or ()
+            if f.get("from") in cand_set or f.get("to") in cand_set
+        ]
+        if facts:
+            filtered_rels[kind] = facts
+
+    filtered_linked = [
+        le for le in onto.get("linked_events") or ()
+        if le.get("target_entity_id") in cand_set
+    ]
+    return {
+        "as_of": full_ontology_payload["as_of"],
+        "benchmark_context": full_ontology_payload.get("benchmark_context"),
+        "target_stock_count": full_ontology_payload.get("target_stock_count"),
+        "base_candidates": candidates,
+        "candidate_relations": filtered_rels,
+        "candidate_linked_events": filtered_linked,
+    }
