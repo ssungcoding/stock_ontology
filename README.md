@@ -15,8 +15,9 @@ bash deploy/start_app.sh
 python -m src.cli recommend --deterministic --capital 50000000 --pick-count 5
 python -m src.cli recommend --capital 50000000 --pick-count 5 --output-md reports/latest_brief.md
 
-# 3) YAML 설정 기반 워크포워드 백테스트 (free / matched / 2단계 리랭커)
+# 3) YAML 설정 기반 자유 운용 워크포워드 백테스트 및 순수 Overlay 온톨로지 검토
 python -m src.cli simulate-config --config config/simulation.yaml
+python -m eval.linked_opportunity_review --output-prefix kospi50_202606_202612_50m_v53_free_linked_final --live
 
 # 4) 전체 자동화 테스트 (온톨로지 정제 · PIT 누수 방지 · 리랭커 · FastAPI API)
 python -m pytest -q
@@ -56,8 +57,9 @@ python -m pytest -q
 
 ## 4. 디렉터리 구성
 
-- `src/ingestion/`, `src/lake/`: OpenDART·FSC 수집, XML 보증/대여/공급망/담보 파서, 5단계 법인 ER, PIT 재무·수정주가
-- `src/backtest/`: `monthly_data.py`(PIT 피처·온톨로지 도시에), `monthly_sim.py`(자유현금 시뮬레이터), `cash_matched_sim.py`(현금통제 + 2단계 리랭커), `advisor.py`(실시간 스크리너·추천·시뮬레이션 분석 엔진)
+- `src/ingestion/`, `src/lake/`: OpenDART·FSC 수집, XML 보증/대여/공급망/담보/자금조달(`financing_terms.py`) 파서, 5단계 법인 ER, PIT 재무·수정주가
+- `src/backtest/`: `monthly_data.py`(PIT 피처·온톨로지 도시에), `monthly_sim.py`(자유현금 시뮬레이터), `advisor.py`(실시간 스크리너·추천·시뮬레이션 분석 엔진)
+- `eval/`: `linked_opportunity_review.py`(v5.3 순수 Overlay 연결 공시 검토), `opportunity_audit.py`, `relationship_signal_gate.py`, ER·Ablation·Factcheck 평가
 - `src/web/`: FastAPI 백엔드(`app.py`) + 무의존성 인터랙티브 웹 UI(`index.html`)
 - `ontology/`, `src/agent/`, `src/paper_trader/`: 단일 스키마(`schema.yaml`), Cypher 자동수리·팩트체크 게이트, HITL 가상투자
 - `config/`: `simulation.yaml`, `universe_kospi50.yaml`, `aliases.yaml`

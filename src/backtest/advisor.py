@@ -10,13 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import BaseModel, ConfigDict
 
-from src.backtest.cash_matched_sim import (
-    RANK_PROMPT,
-    RERANK_PROMPT,
-    SelectionPlan,
-    _stock_ranking,
-)
 from src.backtest.monthly_data import (
     MonthlyData,
     build_candidate_ontology_dossier,
@@ -25,6 +20,47 @@ from src.backtest.monthly_data import (
 )
 from src.backtest.monthly_sim import ARMS, GPT_ARMS, known_evidence, make_live_planner, summarize_traded_pnl
 from src.config import PROJECT_ROOT
+
+RANK_PROMPT = """역사적 한국 주식 포트폴리오 비교 실험입니다. 주어진 JSON의 as_of에 공개된 자료만으로
+다음 리밸런싱까지 기대 수익이 높고 하방 위험이 제한적인 종목을 우선순위로 선별하세요.
+1) 추세·상대강도(`return_1m_pct`, `return_3m_pct`, `ma20_gap_pct`, `ma60_gap_pct`, `drawdown_from_3m_high_pct`, `rel_1m_vs_kospi_pct`, 변동성)와 2) 재무·밸류에이션(`financials`의 영업이익률·ROE·PER·PBR·부채비율) 및 최근 공시(`recent_disclosures`)를 기본 판단 축으로 삼으세요.
+외부 지식, 검색, 기준일 이후 정보를 쓰지 마세요.
+정수주·거래정지 문제에 대비해 매력도순으로 중복 없이 8~12개 종목을 제시하세요. 최근 시세와 체결 가능 여부를 참고하세요.
+근거로는 주어진 PRICE:<entity_id> 또는 정확한 공시 접수번호만 인용하세요.
+rationale은 한국어 한 문장으로 작성하며 공시 제목은 사실 확인 자료로만 사용하세요."""
+
+RERANK_PROMPT = """역사적 한국 주식 포트폴리오 2단계 온톨로지 그래프 감사·리랭킹 실험입니다.
+주어진 JSON의 `base_candidates`는 1단계 기본 모델이 추세·재무 기준으로 선별한 상위 후보(base_rank 1~10위)입니다.
+당신의 임무는 `as_of` 기준 기업관계 온톨로지(`ontology_summary`, `candidate_relations`, `candidate_linked_events`)로 이 후보들의 순위를 정밀 감사해 최종 매력도순(중복 없이 전원 재배열)으로 반환하는 것입니다.
+[리랭킹 규율]
+1) 기본 순위(`base_rank`)를 기본값으로 강하게 존중하세요. **한 회차에 상위 5위권 교체는 최대 1~2종목 이내의 확실한 온톨로지 근거가 있을 때만** 수행하고, 불확실하면 기존 순위를 그대로 유지하세요.
+2) [지뢰 제거/강등] 상위(1~5위) 후보 중 ① `candidate_linked_events`에 `signal: "RISK"`(직접 자회사·계열사의 유상증자·CB·회생·감사의견·횡령배임 등 실질 자본희석/신용 악재)가 있거나, ② `external_credit_eq_pct >= 15%`의 과도한 외부·제3자·PF 우발채무 부담이 있는 종목만 하위(6~10위)로 강등하세요. 50% 이상 종속·해외생산법인 정상 운영보증(`subsidiary_credit_eq_pct`)이나 단순 1개월 변동성 차이만으로 기본 상위 종목을 강등하지 마세요.
+3) [촉매 승격] 하위(6~10위) 후보 중 ① 연매출 대비 실질·신선한 대형 수주(`orders_to_annual_rev_pct >= 15%` 및 `fresh_30d_eok > 0`, 단 이미 1개월 +30% 이상 급등 과열 종목 제외), ② `signal: "POSITIVE"` 자회사 호재(수주·자사주 소각·배당), ③ 업종·계열사 내 뚜렷한 주도력(`rel_vs_sector_1m_pct > 5%`, `affiliate_peer_1m_ret_pct > 0`)과 무결한 신용상태가 겹치는 종목만 최대 1~2건 상위(1~5위)로 승격하세요.
+4) 금융·보험·소비재·IT 등 비수주 업종은 수주 항목이 없어도 불리하게 평가하지 마세요.
+5) 외부 지식·검색·기준일 이후 정보를 쓰지 말고, 주어진 PRICE:<entity_id> 또는 정확한 공시·온톨로지 접수번호만 `cited_evidence`에 인용하세요.
+6) rationale은 한국어 한 문장으로 작성하며 순위 유지/승격/강등 사유를 명확히 적으세요."""
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_id: str
+    rationale: str
+    cited_evidence: list[str]
+
+
+class SelectionPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    selections: list[Selection]
+
+
+def _stock_ranking(plan: SelectionPlan, payload: dict) -> list[str]:
+    allowed = {row["entity_id"] for row in payload["market"]}
+    return list(dict.fromkeys(
+        item.entity_id for item in plan.selections
+        if item.entity_id in allowed and known_evidence(payload, item.entity_id).intersection(item.cited_evidence)
+    ))
 
 ALL_AGENT_ARMS = ("ontology", "relation_text", "no_ontology")
 _SIM_CATALOG_CACHE: dict[Path, tuple[int, int, dict[str, Any] | None]] = {}
@@ -323,7 +359,7 @@ def run_recommendation(
 
     if live:
         model_used, base_planner = make_live_planner(
-            prompt=RANK_PROMPT, response_type=SelectionPlan, schema_name="cash_matched_stock_selection",
+            prompt=RANK_PROMPT, response_type=SelectionPlan, schema_name="stock_ranking_selection",
         )
         _, rerank_planner = make_live_planner(
             prompt=RERANK_PROMPT, response_type=SelectionPlan, schema_name="ontology_graph_rerank",

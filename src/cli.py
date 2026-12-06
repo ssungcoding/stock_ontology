@@ -192,10 +192,6 @@ def main() -> None:
     p_fin.add_argument("--start-year", type=int, default=2021)
     p_fin.add_argument("--end-year", type=int, default=2026)
     p_fin.add_argument("--universe", default="", help="대상 유니버스 YAML 경로 (비우면 전체 시세 보유 종목)")
-    p_monthly = sub.add_parser("simulate-monthly", help="2026년 월별 워크포워드 가상투자와 대조군 비교")
-    p_monthly.add_argument("--mock", action="store_true", help="API 없이 체결 및 리포트 테스트")
-    p_monthly.add_argument("--cash-matched", action="store_true", help="현금 20% 통제, 1일·15일 종목 선택 비교")
-    p_monthly.add_argument("--schedule", choices=["monthly", "tri-monthly"], default="monthly", help="월 1회(1일) 또는 월 3회(1·11·21일) 자유 운용")
     p_cfg = sub.add_parser("simulate-config", help="YAML 설정 파일 기반 기간·빈도·유니버스 자유 시뮬레이션")
     p_cfg.add_argument("--config", default="config/simulation.yaml", help="시뮬레이션 설정 YAML 경로")
     p_cfg.add_argument("--mock", action="store_true", help="API 없이 체결·누수·리포트 사전 검증")
@@ -325,22 +321,6 @@ def main() -> None:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(md, encoding="utf-8")
             print(f"브리프 저장 완료: {out_p}")
-    elif args.command == "simulate-monthly":
-        from src.backtest.monthly_sim import ARMS, run_monthly_simulation
-
-        settings = load_settings(persist_salt=False)
-        if args.cash_matched:
-            from src.backtest.cash_matched_sim import run_cash_matched_simulation
-
-            result = run_cash_matched_simulation(settings, mock=args.mock)
-        else:
-            result = run_monthly_simulation(settings, mock=args.mock, schedule=args.schedule)
-        for arm, row in result["comparison"].items():
-            print(f"{ARMS[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
-        print(f"리포트: {result['report']}")
-        print(f"상세 로그: {result['detail']}")
-        for arm, p in (result.get("csv_paths") or {}).items():
-            print(f"매매 CSV ({arm}): {p}")
     elif args.command == "eval-all":
         from eval.run_all_evals import run_all_and_write_report
 

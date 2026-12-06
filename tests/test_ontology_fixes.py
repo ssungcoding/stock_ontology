@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from eval.source_verified_portfolio import build_source_verified_cards
 from ontology.validator import DisclosureEventNode, EntityNode, EquityHoldingNode
 from src.backtest.monthly_data import MonthlyData, Quote, build_decision_input
 from src.backtest.monthly_sim import known_evidence
@@ -18,29 +17,6 @@ from src.lake.supply_contracts import (
     build_supply_orders,
     parse_supply_filing,
 )
-
-
-def test_source_verified_cards_keep_provenance_and_contract_horizon() -> None:
-    receipt = "20260501000001"
-    share_proof = "20260401000001"
-    verified = {"event_code": "MAJOR_CONTRACT", "title": "공급계약", "edge_evidence": [share_proof]}
-    summary = {"entity_id": "supplier", "linked_risk_events": 1,
-               "recent_3m_supply_orders": {"evidence": [receipt]}}
-    easy = {
-        "linked_events": [verified, {**verified, "event_code": None},
-                          {**verified, "title": "공급계약(자회사의 주요경영사항)"}],
-        "equity": {"facts": [{"evidence": [share_proof]}, {"evidence": ["20260401000002"]}]},
-        "company_summaries": [summary],
-    }
-    source = {receipt: {"supplier_entity_id": "supplier", "amount_krw": 730,
-                        "valid_from": "2027-01-01", "valid_to": "2029-01-01"}}
-    cards = build_source_verified_cards(easy, source)
-    assert cards["equity"]["facts"] == [{"evidence": [share_proof]}]
-    assert cards["linked_events"] == [verified]
-    item = cards["company_summaries"][0]
-    assert "linked_risk_events" not in item
-    terms = item["recent_3m_supply_orders"]["disclosed_terms"][0]
-    assert (terms["start_date"], terms["annualized_notional_krw"], terms["receipt"]) == ("2027-01-01", 365, receipt)
 
 
 def test_old_order_amendment_is_a_delta_and_never_a_fresh_order() -> None:

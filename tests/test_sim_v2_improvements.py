@@ -5,7 +5,6 @@ from decimal import Decimal
 from pathlib import Path
 
 from ontology.validator import DisclosureEventNode, EquityHoldingNode, ExecutiveTenureEdge
-from src.backtest.cash_matched_sim import _mock_selections, simulate_cash_matched
 from src.backtest.monthly_data import MonthlyData, Quote, build_decision_input
 from src.backtest.monthly_sim import (
     Action,
@@ -141,8 +140,8 @@ def test_linked_events_blocks_fund_bridge_outside_director_and_boilerplate_discl
     assert le[0]["target_entity_id"] == "U1" and le[0]["source_entity_id"] == "SUB"
 
 
-def test_cash_matched_5picks_and_trade_csv_and_zero_share_summary(tmp_path: Path) -> None:
-    """5,000만 원 cash_mode=matched(5종목) 정상 작동 및 CSV·0주 매도 포함 리포트 생성 검증."""
+def test_free_trade_csv_and_zero_share_summary(tmp_path: Path) -> None:
+    """5,000만 원 자유 운용에서 1회 매수 후 전량매도(0주) 시 총손익표·CSV 생성 검증."""
     d0, d1, d2, d3 = date(2026, 5, 29), date(2026, 6, 1), date(2026, 7, 1), date(2026, 8, 3)
     ids = tuple(f"S{i}" for i in range(8))
     data = MonthlyData(
@@ -151,16 +150,7 @@ def test_cash_matched_5picks_and_trade_csv_and_zero_share_summary(tmp_path: Path
         index={d0: Decimal(2500), d1: Decimal(2500), d2: Decimal(2600), d3: Decimal(2700)},
         company_names={e: f"종목{i}" for i, e in enumerate(ids)},
     )
-    # 1) cash_matched 5종목, 5,000만 원, 현금 20%
-    cm = simulate_cash_matched(
-        data, _mock_selections, Decimal("0.0025"), model="mock", mode="mock",
-        decision_dates=(d1, d2, d3), initial_cash=Decimal("50000000"),
-        target_cash=Decimal("0.20"), pick_count=5,
-    )
-    assert cm["max_rebalance_cash_gap_pp"] < 0.5
-    assert cm["max_rebalance_cash_target_error_pp"] < 1.0
 
-    # 2) 자유 운용에서 1회 매수 후 2회 전량매도(0주) -> 리포트 총손익표 & CSV 검증
     def buy_then_sell(payload: dict) -> tuple[ActionPlan, dict]:
         if payload["initial_decision"]:
             return ActionPlan(actions=[
@@ -184,8 +174,8 @@ def test_cash_matched_5picks_and_trade_csv_and_zero_share_summary(tmp_path: Path
     assert "종목0" in text and "최종보유(" in text
 
 
-def test_v4_balanced_summaries_order_materiality_affiliate_momentum_and_top5_fidelity() -> None:
-    """v4: 전 종목 균형 요약, 연매출 대비 수주 필터, 계열사 모멘텀, linked_events 시그널, K=5 Top-5 순위 보존 검증."""
+def test_v4_balanced_summaries_order_materiality_affiliate_momentum() -> None:
+    """v4: 전 종목 균형 요약, 연매출 대비 수주 필터, 계열사 모멘텀, linked_events 시그널 검증."""
     d0, as_of, d1, d2 = date(2026, 4, 30), date(2026, 5, 31), date(2026, 6, 1), date(2026, 7, 1)
     ids = ("FIN1", "ORD_BIG", "ORD_TINY", "AFF1", "DEF1", "EXTRA1")
     pxs = {"FIN1": 100_000, "ORD_BIG": 50_000, "ORD_TINY": 80_000, "AFF1": 120_000, "DEF1": 2_000_000, "EXTRA1": 30_000}
@@ -233,32 +223,3 @@ def test_v4_balanced_summaries_order_materiality_affiliate_momentum_and_top5_fid
     # 3) 기재정정 중복 제거(2건->1건) + RISK 태깅
     le = payload["ontology"]["linked_events"]
     assert len(le) == 1 and le[0]["signal"] == "RISK" and le[0]["receipt"] == "20260520000002"
-    # 4) K=5 현금통제 시 200만 원 초고가주(DEF1)가 Top-5에 있어도 순위(rank_cost=10) 훼손 없이 체결
-    from src.backtest.cash_matched_sim import Selection, SelectionPlan
-
-    def top5_planner(p: dict) -> tuple[SelectionPlan, dict]:
-        return SelectionPlan(selections=[
-            Selection(entity_id=e, rationale="test", cited_evidence=[f"PRICE:{e}"]) for e in ids
-        ]), {"model": "mock"}
-
-    cm = simulate_cash_matched(
-        data, top5_planner, Decimal("0.0025"), model="mock", mode="mock",
-        decision_dates=(d1, d2), initial_cash=Decimal("50000000"),
-        target_cash=Decimal("0.20"), pick_count=5,
-    )
-    assert cm["exact_topk_rounds"] == {"ontology": 1, "no_ontology": 1}
-    assert cm["max_rebalance_cash_gap_pp"] <= 0.5
-    assert "kospi" in cm["comparison"] and "equal_weight" in cm["comparison"]
-
-    # 5) 2단계 온톨로지 리랭커: RISK 연결 악재가 있는 FIN1을 1위에서 강등하고 무결한 EXTRA1을 승격
-    from src.backtest.cash_matched_sim import _mock_rerank
-
-    cm_rr = simulate_cash_matched(
-        data, top5_planner, Decimal("0.0025"), model="mock", mode="mock",
-        decision_dates=(d1, d2), initial_cash=Decimal("50000000"),
-        target_cash=Decimal("0.20"), pick_count=5, rerank_planner=_mock_rerank,
-    )
-    assert cm_rr["ontology_rerank"] is True
-    ont_held = {p["entity_id"] for p in cm_rr["timeline"][0]["agents"]["ontology"]["portfolio"]["positions"]}
-    no_held = {p["entity_id"] for p in cm_rr["timeline"][0]["agents"]["no_ontology"]["portfolio"]["positions"]}
-    assert "FIN1" in no_held and "FIN1" not in ont_held and "EXTRA1" in ont_held

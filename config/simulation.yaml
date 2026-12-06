@@ -23,10 +23,6 @@ rebalance_days: [1, 11, 21]
 initial_cash_krw: 50000000    # 초기 자본 5,000만 원 (효성중공업·SK하이닉스 등 고가주 정수 체결 보장)
 position_cap_pct: 20.0        # 단일 종목 최대 비중 20% 상한 (업종 분산 및 고변동 몰빵 방지)
 fee_per_side_pct: 0.25        # 매수 0.25% / 매도 0.25% (왕복 0.50%)
-cash_mode: "free"             # "free"(현금 완전 자율) 또는 "matched"(현금 비중 통제 순수 종목 선별)
-target_cash_pct: 20.0         # cash_mode="matched"일 때 목표 현금 비중(%)
-matched_pick_count: 5         # cash_mode="matched"일 때 동일비중 편입 종목 수
-ontology_rerank: false        # cash_mode="matched"일 때 true면 2단계(Base Top-10 → Ontology 그래프 리랭킹) 실행
 
 # 5. 데이터 입력 옵션 (모두 기준일 as_of = 결정일 전날 이전 공개분만 반영)
 include_financials: true      # OpenDART 제출일 기준 분기·연간 재무제표 + PIT 시총·PER·PBR 포함
