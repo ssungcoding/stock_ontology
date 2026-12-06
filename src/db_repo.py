@@ -348,10 +348,16 @@ class LocalFileRepository:
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
     def _write_json(self, name: str, payload: Any) -> None:
-        (self.state_dir / name).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default),
-            encoding="utf-8",
-        )
+        staged: Path | None = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.state_dir, delete=False) as out:
+                staged = Path(out.name)
+                json.dump(payload, out, ensure_ascii=False, indent=2, default=_json_default)
+            staged.replace(self.state_dir / name)
+        except Exception:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+            raise
 
     def _read_json(self, name: str, default: Any) -> Any:
         p = self.state_dir / name
@@ -411,32 +417,26 @@ class LocalFileRepository:
     def load_contracts(self) -> list[CreditContractNode]:
         return [CreditContractNode(**r) for r in self._read_json("gold_contracts.json", [])]
 
-    def _write_contract_snapshot(self, name: str, payload: list[dict[str, Any]]) -> None:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.state_dir, delete=False) as out:
-            staged = Path(out.name)
-            json.dump(payload, out, ensure_ascii=False, indent=2)
-        staged.replace(self.state_dir / name)
-
     def save_supply_contracts(self, contracts: list[SupplyContractNode]) -> None:
-        self._write_contract_snapshot("gold_supply_contracts.json", [c.model_dump(mode="json") for c in contracts])
+        self._write_json("gold_supply_contracts.json", [c.model_dump(mode="json") for c in contracts])
 
     def load_supply_contracts(self) -> list[SupplyContractNode]:
         return [SupplyContractNode(**r) for r in self._read_json("gold_supply_contracts.json", [])]
 
     def save_supply_orders(self, orders: list[dict[str, Any]]) -> None:
-        self._write_contract_snapshot("gold_supply_orders.json", orders)
+        self._write_json("gold_supply_orders.json", orders)
 
     def load_supply_orders(self) -> list[dict[str, Any]]:
         return list(self._read_json("gold_supply_orders.json", []))
 
     def save_financials(self, records: list[dict[str, Any]]) -> None:
-        self._write_contract_snapshot("gold_financials.json", records)
+        self._write_json("gold_financials.json", records)
 
     def load_financials(self) -> list[dict[str, Any]]:
         return list(self._read_json("gold_financials.json", []))
 
     def save_collateral_contracts(self, contracts: list[CollateralContractNode]) -> None:
-        self._write_contract_snapshot("gold_collateral_contracts.json", [c.model_dump(mode="json") for c in contracts])
+        self._write_json("gold_collateral_contracts.json", [c.model_dump(mode="json") for c in contracts])
 
     def load_collateral_contracts(self) -> list[CollateralContractNode]:
         return [CollateralContractNode(**r) for r in self._read_json("gold_collateral_contracts.json", [])]

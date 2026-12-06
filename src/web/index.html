@@ -426,7 +426,7 @@
           <div class="card-head"><h2>회차별 보유 및 다음 구간 수익률</h2></div>
           <div class="table-scroll">
             <table>
-              <thead><tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr></thead>
+              <thead id="simRoundsHead"><tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr></thead>
               <tbody id="simRoundsBody"></tbody>
             </table>
           </div>
@@ -1624,12 +1624,15 @@ function renderSimSwaps() {
     }
     const promHtml = s.promoted.map(p => `<div><strong class="pos-txt">+ ${safe(p.name)}</strong> <span class="muted">${safe(p.rationale)}</span></div>`).join("");
     const demHtml = s.demoted.map(d => `<div><strong class="neg-txt">− ${safe(d.name)}</strong> <span class="muted">${safe(d.rationale)}</span></div>`).join("");
+    const effectHtml = s.net_effect_krw != null
+      ? `<div class="muted">1회차 순효과 ${s.net_effect_krw >= 0 ? "+" : ""}${number(s.net_effect_krw)}원</div>`
+      : "";
     return `
       <tr>
         <td class="num">${safe(s.decision_date)}</td>
         <td class="stack">${promHtml || "—"}</td>
         <td class="stack">${demHtml || "—"}</td>
-        <td class="num"><span class="badge ${s.diff_pp > 0 ? "b-ok" : s.diff_pp < 0 ? "b-miss" : ""}">${signed(s.diff_pp, "%p")}</span></td>
+        <td class="num"><span class="badge ${s.diff_pp > 0 ? "b-ok" : s.diff_pp < 0 ? "b-miss" : ""}">${signed(s.diff_pp, "%p")}</span>${effectHtml}</td>
       </tr>
     `;
   }).join("");
@@ -1651,7 +1654,23 @@ function renderSimPnl() {
 
 function renderSimRounds() {
   const rows = simDetail?.rounds || [];
-  byId("simRoundsBody").innerHTML = rows.map(r => `
+  const hasTxt = Boolean(simDetail?.has_relation_text);
+  const head = byId("simRoundsHead");
+  if (head) {
+    head.innerHTML = hasTxt
+      ? `<tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">관계 평문 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / T / N</th><th scope="col">다음 구간 O / T / N</th></tr>`
+      : `<tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr>`;
+  }
+  byId("simRoundsBody").innerHTML = rows.map(r => hasTxt ? `
+    <tr>
+      <td class="num stack"><strong>${safe(r.decision_date)}</strong><div class="muted">체결 ${safe(r.execution_date)}</div></td>
+      <td class="path-text">${safe(r.ont_holdings.join(", ") || "현금 100%")}</td>
+      <td class="path-text">${safe((r.txt_holdings || []).join(", ") || "현금 100%")}</td>
+      <td class="path-text">${safe(r.no_holdings.join(", ") || "현금 100%")}</td>
+      <td class="num">${r.cash_o_pct.toFixed(1)}% / ${r.cash_t_pct != null ? r.cash_t_pct.toFixed(1) + "%" : "—"} / ${r.cash_n_pct.toFixed(1)}%</td>
+      <td class="num"><span class="${clsSign(r.next_ret_o_pct)}">${signed(r.next_ret_o_pct)}</span> / <span class="${clsSign(r.next_ret_t_pct)}">${r.next_ret_t_pct != null ? signed(r.next_ret_t_pct) : "—"}</span> / <span class="${clsSign(r.next_ret_n_pct)}">${signed(r.next_ret_n_pct)}</span> <span class="badge ${r.diff_pp > 0 ? "b-ok" : r.diff_pp < 0 ? "b-miss" : ""}">${signed(r.diff_pp, "%p")}</span></td>
+    </tr>
+  ` : `
     <tr>
       <td class="num stack"><strong>${safe(r.decision_date)}</strong><div class="muted">체결 ${safe(r.execution_date)}</div></td>
       <td class="path-text">${safe(r.ont_holdings.join(", ") || "현금 100%")}</td>
@@ -1659,7 +1678,7 @@ function renderSimRounds() {
       <td class="num">${r.cash_o_pct.toFixed(1)}% / ${r.cash_n_pct.toFixed(1)}%</td>
       <td class="num"><span class="${clsSign(r.next_ret_o_pct)}">${signed(r.next_ret_o_pct)}</span> / <span class="${clsSign(r.next_ret_n_pct)}">${signed(r.next_ret_n_pct)}</span> <span class="badge ${r.diff_pp > 0 ? "b-ok" : r.diff_pp < 0 ? "b-miss" : ""}">${signed(r.diff_pp, "%p")}</span></td>
     </tr>
-  `).join("") || emptyRow(5, "회차 기록이 없습니다.");
+  `).join("") || emptyRow(hasTxt ? 6 : 5, "회차 기록이 없습니다.");
 }
 
 byId("advisorDate").addEventListener("change", () => loadAdvisorTab({ autoRec: true }));

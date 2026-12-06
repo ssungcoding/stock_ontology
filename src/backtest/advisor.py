@@ -23,15 +23,24 @@ from src.backtest.monthly_data import (
     build_decision_input,
     load_monthly_data,
 )
-from src.backtest.monthly_sim import ARMS, GPT_ARMS, known_evidence, make_live_planner
+from src.backtest.monthly_sim import ARMS, GPT_ARMS, known_evidence, make_live_planner, summarize_traded_pnl
 from src.config import PROJECT_ROOT
 
 ALL_AGENT_ARMS = ("ontology", "relation_text", "no_ontology")
+_SIM_CATALOG_CACHE: dict[Path, tuple[int, int, dict[str, Any] | None]] = {}
 
 SIM_CATALOG_LABELS: dict[str, tuple[str, str]] = {
+    "kospi50_202606_202612_50m_v53_free_linked_final": (
+        "v5.3 최종 · 하락장 6개월 순수 Overlay 온톨로지 (5,000만 원)",
+        "경로분기 0 · Ontology -6.96% (MDD -9.73%) 전 비교군 1위 · No-Ontology 대비 +1.09%p",
+    ),
+    "kospi50_202511_202612_1y_v53_free_linked_final": (
+        "v5.3 최종 · 1년 풀사이클(상승+하락) 순수 Overlay 온톨로지 (5,000만 원)",
+        "경로분기 0 · Ontology +31.13% vs No-Ontology +30.62% · 직접 수정 1회차 합계 +273만 원",
+    ),
     "kospi50_202606_202612_50m_v49_free_linked_review": (
-        "v4.9 최종 · 연결 공시 경로 개방 3-way 자유 운용 (5,000만 원)",
-        "57/57 계열사 공시 완결 · 자회사 수주/소각/희석 연결 공시가 실제 주문 검토까지 도달",
+        "v4.9 · 연결 공시 경로 개방 3-way 자유 운용 (5,000만 원)",
+        "55/57 활성 외부상장사 공시 완결 · 자회사 수주/소각/희석 연결 공시가 실제 주문 검토까지 도달",
     ),
     "kospi50_202606_202612_50m_v48_free_opportunity_review": (
         "v4.8 · 기회 검토 3-way 자유 운용 (5,000만 원)",
@@ -470,101 +479,92 @@ def build_company_dossier(data: MonthlyData, entity_id: str, as_of: date) -> dic
     return None
 
 
-def _compute_traded_pnl_summary(raw: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """보유 종목 + 전량 매도(0주) 포함 전체 거래 종목 실현/평가 손익 집계."""
+def _final_prices_for_sim(data_dir: Path, raw: dict[str, Any]) -> dict[str, float] | None:
+    """next_month 종가가 없는 cash-matched 실행용 최종 평가일 종가 맵."""
     tl = raw.get("timeline") or []
-    names = raw.get("company_names") or {}
+    if len(tl) < 2:
+        return None
+    sample_agent = next(iter((tl[-2].get("agents") or {}).values()), {})
+    if sample_agent.get("next_month"):
+        return None
+    final_dt = str(raw.get("final_valuation_date") or tl[-1].get("execution_date") or "")[:10]
+    px_path = data_dir / "state" / "gold_prices.parquet"
+    if not final_dt or not px_path.exists():
+        return None
+    import pandas as pd
+
+    df = pd.read_parquet(px_path, columns=["entity_id", "trade_date", "adj_close"])
+    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.strftime("%Y-%m-%d")
+    sub = df[df["trade_date"] <= final_dt].sort_values("trade_date").drop_duplicates("entity_id", keep="last")
+    return {str(r.entity_id): float(r.adj_close) for r in sub.itertuples(index=False) if r.adj_close > 0}
+
+
+def _compute_traded_pnl_summary(
+    raw: dict[str, Any], *, final_prices: dict[str, float] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """보유 종목 + 전량 매도(0주) 포함 전체 거래 종목 실현/평가 손익 집계(monthly_sim 단일 기준 공유)."""
     comp = raw.get("comparison") or {}
-    out: dict[str, list[dict[str, Any]]] = {}
-    present_arms = [a for a in ALL_AGENT_ARMS if a in comp]
-    for arm in present_arms:
-        st: dict[str, dict[str, float]] = {}
-        for step in tl[:-1]:
-            agent = (step.get("agents") or {}).get(arm) or {}
-            for fl in agent.get("fills") or ():
-                eid = fl["entity_id"]
-                s = st.setdefault(eid, {"bq": 0, "bc": 0.0, "sq": 0, "sp": 0.0, "rpnl": 0.0})
-                if fl["action"] == "BUY":
-                    s["bq"] += fl["quantity"]
-                    s["bc"] += fl["gross_krw"] + fl["fee_krw"]
-                else:
-                    s["sq"] += fl["quantity"]
-                    s["sp"] += fl["gross_krw"] - fl["fee_krw"]
-                    s["rpnl"] += fl.get("realized_pnl_krw") or 0.0
-        final_pos: dict[str, dict[str, Any]] = {}
-        if len(tl) >= 2:
-            last_agent = (tl[-2].get("agents") or {}).get(arm) or {}
-            pa = last_agent.get("portfolio_after_trade") or last_agent.get("portfolio") or {}
-            for pos in pa.get("positions") or ():
-                final_pos[pos["entity_id"]] = pos
-        rows: list[dict[str, Any]] = []
-        for eid, s in st.items():
-            rem_q = int(s["bq"] - s["sq"])
-            avg_buy = s["bc"] / s["bq"] if s["bq"] else 0.0
-            avg_sell = s["sp"] / s["sq"] if s["sq"] else None
-            # 최종 평가 시점 종가 근사: 보유 중이면 마지막 체결 평가금액 활용 (없으면 평균 매도가)
-            mv = float(final_pos[eid]["market_value_krw"]) if eid in final_pos else 0.0
-            upnl = (mv - (rem_q * avg_buy)) if rem_q > 0 and mv > 0 else 0.0
-            tot_pnl = s["rpnl"] + upnl
-            ret_pct = (tot_pnl / s["bc"] * 100.0) if s["bc"] > 0 else 0.0
-            rows.append({
-                "entity_id": eid,
-                "name": names.get(eid, eid),
-                "final_qty": rem_q,
-                "bought_qty": int(s["bq"]),
-                "sold_qty": int(s["sq"]),
-                "avg_buy_krw": round(avg_buy),
-                "avg_sell_krw": round(avg_sell) if avg_sell is not None else None,
-                "market_value_krw": round(mv),
-                "realized_pnl_krw": round(s["rpnl"]),
-                "unrealized_pnl_krw": round(upnl),
-                "total_pnl_krw": round(tot_pnl),
-                "total_return_pct": round(ret_pct, 2),
-            })
-        rows.sort(key=lambda r: (r["final_qty"] == 0, -r["total_return_pct"]))
-        out[arm] = rows
-    return out
+    return {
+        arm: summarize_traded_pnl(raw, arm, final_prices=final_prices)
+        for arm in ALL_AGENT_ARMS
+        if arm in comp
+    }
+
+
+def _parse_sim_catalog_entry(p: Path) -> dict[str, Any] | None:
+    sim_id = p.stem
+    if sim_id.endswith("_mock"):
+        return None
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if raw.get("mode") != "live" or "comparison" not in raw or "timeline" not in raw:
+        return None
+    comp = raw["comparison"]
+    label, subtitle = SIM_CATALOG_LABELS.get(sim_id, (sim_id, f"{raw.get('model', '')} 실전 시뮬레이션"))
+    tl = raw["timeline"]
+    return {
+        "sim_id": sim_id,
+        "label": label,
+        "subtitle": subtitle,
+        "model": raw.get("model", ""),
+        "start_date": tl[0]["decision_date"] if tl else "",
+        "end_date": raw.get("final_valuation_date") or (tl[-1]["execution_date"] if tl else ""),
+        "rounds": max(0, len(tl) - 1),
+        "initial_equity_krw": raw.get("initial_equity_krw") or raw.get("initial_cash_krw") or 0,
+        "cash_mode": "matched" if "cash_target_pct" in raw else "free",
+        "ontology_rerank": bool(raw.get("ontology_rerank", False)),
+        "has_relation_text": "relation_text" in comp,
+        "ontology_return_pct": round(float(comp["ontology"]["return_pct"]), 2),
+        "no_ontology_return_pct": round(float(comp["no_ontology"]["return_pct"]), 2),
+        "relation_text_return_pct": round(float(comp["relation_text"]["return_pct"]), 2) if "relation_text" in comp else None,
+        "ontology_mdd_pct": round(float(comp["ontology"]["mdd_pct"]), 2),
+        "no_ontology_mdd_pct": round(float(comp["no_ontology"]["mdd_pct"]), 2),
+    }
 
 
 def discover_simulations(data_dir: Path) -> list[dict[str, Any]]:
-    """저장된 워크포워드 시뮬레이션 결과 목록을 최신·대표 순으로 반환."""
+    """저장된 워크포워드 시뮬레이션 결과 목록을 최신·대표 순으로 반환(mtime 캐싱)."""
     state_dir = data_dir / "state"
     if not state_dir.exists():
         return []
     priority = list(SIM_CATALOG_LABELS.keys())
     found: list[dict[str, Any]] = []
     for p in sorted(state_dir.glob("kospi50_*.json")):
-        sim_id = p.stem
-        if sim_id.endswith("_mock"):
-            continue
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+            st = p.stat()
+        except OSError:
             continue
-        if raw.get("mode") != "live" or "comparison" not in raw or "timeline" not in raw:
-            continue
-        comp = raw["comparison"]
-        label, subtitle = SIM_CATALOG_LABELS.get(sim_id, (sim_id, f"{raw.get('model', '')} 실전 시뮬레이션"))
-        tl = raw["timeline"]
-        found.append({
-            "sim_id": sim_id,
-            "label": label,
-            "subtitle": subtitle,
-            "model": raw.get("model", ""),
-            "start_date": tl[0]["decision_date"] if tl else "",
-            "end_date": raw.get("final_valuation_date") or (tl[-1]["execution_date"] if tl else ""),
-            "rounds": max(0, len(tl) - 1),
-            "initial_equity_krw": raw.get("initial_equity_krw") or raw.get("initial_cash_krw") or 0,
-            "cash_mode": "matched" if "cash_target_pct" in raw else "free",
-            "ontology_rerank": bool(raw.get("ontology_rerank", False)),
-            "has_relation_text": "relation_text" in comp,
-            "ontology_return_pct": round(float(comp["ontology"]["return_pct"]), 2),
-            "no_ontology_return_pct": round(float(comp["no_ontology"]["return_pct"]), 2),
-            "relation_text_return_pct": round(float(comp["relation_text"]["return_pct"]), 2) if "relation_text" in comp else None,
-            "ontology_mdd_pct": round(float(comp["ontology"]["mdd_pct"]), 2),
-            "no_ontology_mdd_pct": round(float(comp["no_ontology"]["mdd_pct"]), 2),
-            "_order": priority.index(sim_id) if sim_id in priority else 999,
-        })
+        resolved = p.resolve()
+        cached = _SIM_CATALOG_CACHE.get(resolved)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            entry = cached[2]
+        else:
+            entry = _parse_sim_catalog_entry(p)
+            _SIM_CATALOG_CACHE[resolved] = (st.st_mtime_ns, st.st_size, entry)
+        if entry is not None:
+            found.append({**entry, "_order": priority.index(entry["sim_id"]) if entry["sim_id"] in priority else 999})
     found.sort(key=lambda x: (x["_order"], x["sim_id"]))
     for item in found:
         item.pop("_order", None)
@@ -631,12 +631,19 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
                     if kv:
                         pt["kospi"] = round((kv / base_k - 1.0) * 100.0, 2)
 
-    # 회차별 타임라인 & 2단계 교체 인과표
+    # 회차별 타임라인 & 2단계/연결공시 교체 인과표 (3-way relation_text 포함)
+    has_txt = "relation_text" in comp
+    audit_by_round: dict[tuple[str, str], dict[str, Any]] = {
+        (row["decision_date"], row["arm"]): row for row in raw.get("opportunity_audit") or ()
+    }
     rounds_out = []
     swaps_out = []
     ont_wins = 0
     for i, step in enumerate(tl[:-1]):
         agents = step.get("agents") or {}
+        rt: float | None = None
+        pos_t: list[dict[str, Any]] = []
+        cash_t: float | None = None
         if is_matched:
             ro = float((step.get("next_period_return_pct") or {}).get("ontology", 0.0))
             rn = float((step.get("next_period_return_pct") or {}).get("no_ontology", 0.0))
@@ -655,12 +662,17 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
             pos_n = pa_n.get("positions") or []
             cash_o = float(pa_o.get("cash_krw", 0)) / max(1.0, float(pa_o.get("asset_krw", 1))) * 100.0
             cash_n = float(pa_n.get("cash_krw", 0)) / max(1.0, float(pa_n.get("asset_krw", 1))) * 100.0
+            if has_txt and "relation_text" in cur:
+                rt = (float(nxt.get("relation_text", 0)) / float(cur.get("relation_text", 1)) - 1.0) * 100.0
+                pa_t = agents.get("relation_text", {}).get("portfolio_after_trade") or {}
+                pos_t = pa_t.get("positions") or []
+                cash_t = float(pa_t.get("cash_krw", 0)) / max(1.0, float(pa_t.get("asset_krw", 1))) * 100.0
         if ro > rn:
             ont_wins += 1
 
         ids_o = [p["entity_id"] for p in pos_o]
         ids_n = [p["entity_id"] for p in pos_n]
-        rounds_out.append({
+        round_row: dict[str, Any] = {
             "decision_date": step["decision_date"],
             "execution_date": step["execution_date"],
             "ont_holdings": [f"{names.get(p['entity_id'], p['entity_id'])} {p['quantity']}주" for p in pos_o],
@@ -670,7 +682,13 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
             "next_ret_o_pct": round(ro, 2),
             "next_ret_n_pct": round(rn, 2),
             "diff_pp": round(ro - rn, 2),
-        })
+        }
+        if has_txt and rt is not None and cash_t is not None:
+            round_row["txt_holdings"] = [f"{names.get(p['entity_id'], p['entity_id'])} {p['quantity']}주" for p in pos_t]
+            round_row["cash_t_pct"] = round(cash_t, 1)
+            round_row["next_ret_t_pct"] = round(rt, 2)
+            round_row["diff_o_vs_t_pp"] = round(ro - rt, 2)
+        rounds_out.append(round_row)
 
         if is_matched:
             added = [e for e in ids_o if e not in ids_n]
@@ -689,7 +707,31 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
                 "diff_pp": round(ro - rn, 2),
                 "unchanged": not (added or dropped),
             })
+        else:
+            edits = ((agents.get("ontology") or {}).get("call") or {}).get("accepted_edits") or []
+            if edits:
+                audit_row = audit_by_round.get((step["decision_date"], "ontology"))
+                promoted_e = []
+                demoted_e = []
+                for ed in edits:
+                    eid = ed["entity_id"]
+                    cite = ", ".join(ed.get("cited_evidence") or [])
+                    detail_txt = f"목표 {ed['target_weight_pct']:g}% · {ed.get('rationale', '')}" + (f" ({cite})" if cite else "")
+                    entry_e = {"entity_id": eid, "name": names.get(eid, eid), "rationale": detail_txt}
+                    if ed["action"] == "SELL":
+                        demoted_e.append(entry_e)
+                    else:
+                        promoted_e.append(entry_e)
+                swaps_out.append({
+                    "decision_date": step["decision_date"],
+                    "promoted": promoted_e,
+                    "demoted": demoted_e,
+                    "diff_pp": round(ro - rn, 2),
+                    "net_effect_krw": round(float(audit_row["net_effect_krw"])) if audit_row else None,
+                    "unchanged": False,
+                })
 
+    final_prices = _final_prices_for_sim(data_dir, raw)
     return {
         "sim_id": safe_id,
         "label": label,
@@ -697,7 +739,7 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
         "model": raw.get("model", ""),
         "cash_mode": "matched" if is_matched else "free",
         "ontology_rerank": bool(raw.get("ontology_rerank", False)),
-        "has_relation_text": "relation_text" in comp,
+        "has_relation_text": has_txt,
         "initial_equity_krw": round(init_eq),
         "final_valuation_date": raw.get("final_valuation_date", ""),
         "rounds_count": max(0, len(tl) - 1),
@@ -708,7 +750,7 @@ def load_simulation_detail(data_dir: Path, sim_id: str) -> dict[str, Any] | None
         "daily_series": daily_series,
         "rounds": rounds_out,
         "swaps": swaps_out,
-        "traded_pnl": _compute_traded_pnl_summary(raw),
+        "traded_pnl": _compute_traded_pnl_summary(raw, final_prices=final_prices),
     }
 
 

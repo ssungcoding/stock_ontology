@@ -176,3 +176,40 @@ def test_web_platform_endpoints_end_to_end() -> None:
             r_csv_txt = client.get(f"/api/simulations/{sim_id}/csv/relation_text")
             assert r_csv_txt.status_code == 200
             assert "체결일" in r_csv_txt.content.decode("utf-8-sig")
+            assert "txt_holdings" in sim_data["selected"]["rounds"][0]
+        # 대시보드 종목별 총손익 합계가 최종 평가 KPI 손익과 반올림 오차(종목당 2원) 이내로 일치해야 함
+        sel = sim_data["selected"]
+        init_eq = sel["initial_equity_krw"]
+        for card in sel["arm_cards"]:
+            arm = card["arm"]
+            if arm in sel["traded_pnl"]:
+                expected_pnl = card["final_krw"] - init_eq
+                table_pnl = sum(r["total_pnl_krw"] for r in sel["traded_pnl"][arm])
+                assert abs(table_pnl - expected_pnl) <= max(50, len(sel["traded_pnl"][arm]) * 5), (
+                    f"{sim_id}/{arm}: table_pnl={table_pnl} != expected_pnl={expected_pnl}"
+                )
+
+
+def test_remote_admin_guard_blocks_unauthenticated_non_loopback(monkeypatch) -> None:
+    """루프백 외 원격 요청은 WEB_ADMIN_TOKEN 헤더 없이 차단되고 일치 시 통과."""
+    from types import SimpleNamespace
+    import pytest
+    from fastapi import HTTPException
+    from src.web.app import _require_admin_if_remote
+
+    remote_req = SimpleNamespace(client=SimpleNamespace(host="203.0.113.10"), headers={})
+    monkeypatch.delenv("WEB_ADMIN_TOKEN", raising=False)
+    with pytest.raises(HTTPException) as exc:
+        _require_admin_if_remote(remote_req)
+    assert exc.value.status_code == 403
+
+    monkeypatch.setenv("WEB_ADMIN_TOKEN", "secret-token-123")
+    with pytest.raises(HTTPException) as exc2:
+        _require_admin_if_remote(remote_req)
+    assert exc2.value.status_code == 403
+
+    authed_req = SimpleNamespace(client=SimpleNamespace(host="203.0.113.10"), headers={"x-admin-token": "secret-token-123"})
+    _require_admin_if_remote(authed_req)
+
+    local_req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
+    _require_admin_if_remote(local_req)

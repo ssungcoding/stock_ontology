@@ -38,9 +38,11 @@ _NOISE_DISCLOSURE_RE = re.compile(
 )
 _ADVERSE_EVENT_CODES = {"REHAB_FILING", "AUDIT_NON_CLEAN", "PAID_IN_CAPITAL", "DILUTIVE_CB_BW", "MERGER_SPLIT"}
 _POSITIVE_EVENT_CODES = {"MAJOR_CONTRACT", "TREASURY_BURN", "DIVIDEND"}
-# 자본희석·신용부실 핵심 악재만 RISK로 분류 (대기업 일상 상사소송·중대재해 오탐 차단)
+# 자본희석·신용부실 핵심 악재만 RISK로 분류 (대기업 일상 상사소송·중대재해·단순 절차공시 오탐 차단)
 _RISK_TITLE_RE = re.compile(r"유상증자|전환사채|신주인수권부사채|교환사채|회생|감사의견|횡령|배임|부도|거래정지")
-_POSITIVE_TITLE_RE = re.compile(r"공급계약|주식소각|자기주식취득|배당|잠정\)실적|잠정실적")
+_RISK_EXCLUDE_RE = re.compile(r"발행결과|청약결과|발행가액|안내공시|증권발행실적보고서|전환가액의조정")
+# 잠정실적은 증감 방향 미확정이므로 NEUTRAL 유지 (어닝쇼크 호재 오분류 방지)
+_POSITIVE_TITLE_RE = re.compile(r"공급계약|주식소각|자기주식취득|배당")
 _AMEND_PREFIX_RE = re.compile(r"^(\[[^\]]+\]\s*)+")
 _LINKED_FILING_KEYWORDS = (
     "잠정)실적", "잠정실적", "공급계약", "채무보증", "금전대여", "담보제공",
@@ -252,24 +254,24 @@ def _market_features(
             for i in range(start, end):
                 row = quotes[i]
                 rate = row.return_pct
-                daily.append(rate / 100 if rate is not None else float(row.raw_close / quotes[i - 1].raw_close - 1))
+                daily.append(rate / 100 if rate is not None else float(row.close / quotes[i - 1].close - 1))
         out[f"return_{months}m_pct"] = round((prod(1 + ret for ret in daily) - 1) * 100, 4) if daily else None
         out[f"vol_{months}m_annualized_pct"] = round(stdev(daily) * sqrt(252) * 100, 4) if len(daily) > 1 else None
-    # 추세·낙폭·시장상대강도 (전부 as_of 이하 확정 시세만 사용, 두 GPT에 공정 동일 제공)
+    # 추세·낙폭·시장상대강도 (수정주가 비율 사용: 분할/권리락 왜곡 방지 및 미래 배율 상쇄로 PIT 무결)
     if latest and end >= 2:
-        px_now = float(latest.raw_close)
+        px_adj = float(latest.close)
         if end >= 20:
-            ma20 = sum(float(q.raw_close) for q in quotes[end - 20 : end]) / 20.0
-            out["ma20_gap_pct"] = round((px_now / ma20 - 1) * 100, 2) if ma20 > 0 else None
+            ma20 = sum(float(q.close) for q in quotes[end - 20 : end]) / 20.0
+            out["ma20_gap_pct"] = round((px_adj / ma20 - 1) * 100, 2) if ma20 > 0 else None
         if end >= 60:
-            ma60 = sum(float(q.raw_close) for q in quotes[end - 60 : end]) / 60.0
-            out["ma60_gap_pct"] = round((px_now / ma60 - 1) * 100, 2) if ma60 > 0 else None
+            ma60 = sum(float(q.close) for q in quotes[end - 60 : end]) / 60.0
+            out["ma60_gap_pct"] = round((px_adj / ma60 - 1) * 100, 2) if ma60 > 0 else None
         w3m = (pd.Timestamp(as_of) - pd.DateOffset(months=3)).date()
         s3m = bisect_right(quotes, w3m, key=lambda quote: quote.day)
         win3 = quotes[max(0, s3m - 1) : end]
         if len(win3) >= 2:
-            hi3 = max(float(q.raw_close) for q in win3)
-            out["drawdown_from_3m_high_pct"] = round((px_now / hi3 - 1) * 100, 2) if hi3 > 0 else None
+            hi3 = max(float(q.close) for q in win3)
+            out["drawdown_from_3m_high_pct"] = round((px_adj / hi3 - 1) * 100, 2) if hi3 > 0 else None
     if out.get("return_1m_pct") is not None and kospi_1m_ret is not None:
         out["rel_1m_vs_kospi_pct"] = round(float(out["return_1m_pct"]) - float(kospi_1m_ret), 2)
     return out
@@ -460,8 +462,10 @@ def build_decision_input(
             rc = item.pop("reprt_code", None)
             px = market_by_id.get(eid, {}).get("last_close_krw")
             sh_pair = latest_shares.get(eid)
-            # 네이버 분기 행(eps_krw 보유)은 단독 1개 분기(×4), OpenDART 반기/3분기는 누적(×2, ×4/3)
-            is_standalone_q = str(rc or "11011") != "11011" and (src_name == "naver" or eps_krw is not None)
+            # 네이버 분기 행(naver / naver_fallback)은 단독 1개 분기(×4), OpenDART 반기/3분기는 누적(×2, ×4/3)
+            is_standalone_q = str(rc or "11011") != "11011" and (
+                src_name.startswith("naver") or (not src_name and eps_krw is not None)
+            )
             scale = 4.0 if is_standalone_q else quarter_scale.get(str(rc or "11011"), 1.0)
             if item.get("revenue_eok") and item["revenue_eok"] > 0:
                 latest_ann_rev_fallback_eok[eid] = round(float(item["revenue_eok"]) * scale, 1)
@@ -474,7 +478,7 @@ def build_decision_input(
                 elif sh_pair and eq_krw and eq_krw > 0:
                     item["pbr"] = round(float(px) * sh_pair[1] / float(eq_krw), 2)
                 if eps_krw and eps_krw > 0:
-                    ann_eps = float(eps_krw) * (1.0 if str(rc) == "11011" else 4.0)
+                    ann_eps = float(eps_krw) * scale
                     item["per"] = round(float(px) / ann_eps, 2) if ann_eps > 0 else None
                 elif sh_pair and net_krw and net_krw > 0:
                     ann_net = float(net_krw) * scale
@@ -721,7 +725,9 @@ def build_decision_input(
             recent_ext_filings[row["entity_id"]].append(row)
 
     def _classify_signal(ev_code: str | None, title: str) -> str:
-        if ev_code in _ADVERSE_EVENT_CODES or _RISK_TITLE_RE.search(title):
+        if ev_code in _ADVERSE_EVENT_CODES:
+            return "RISK"
+        if _RISK_TITLE_RE.search(title) and not _RISK_EXCLUDE_RE.search(title):
             return "RISK"
         if ev_code in _POSITIVE_EVENT_CODES or _POSITIVE_TITLE_RE.search(title):
             return "POSITIVE"

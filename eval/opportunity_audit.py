@@ -41,6 +41,9 @@ def audit_opportunities(result: dict, data: MonthlyData) -> list[dict]:
     fee = Decimal(str(result["fee_per_side_pct"])) / 100
     cap = Decimal(str(result["position_cap_pct"])) / 100
     universe = set(result["universe"])
+    final_step = result["timeline"][-1]
+    final_date = date.fromisoformat(final_step["execution_date"])
+    final_marks = data.prices_on(final_date)
     for step, following in zip(result["timeline"], result["timeline"][1:]):
         execution = date.fromisoformat(step["execution_date"])
         marks = data.prices_on(execution)
@@ -66,7 +69,7 @@ def audit_opportunities(result: dict, data: MonthlyData) -> list[dict]:
             final = [Action.model_validate(action) for action in agent["evidence_validated_actions"]]
             constraints = {
                 "initial": payload["initial_decision"], "cap": cap,
-                "market_cap": Decimal(str(payload["market_risk"]["max_stock_weight_pct"])) / 100,
+                "market_cap": Decimal(str((payload.get("market_risk") or {}).get("max_stock_weight_pct", 100))) / 100,
             }
             baseline_fills, _ = rebalance(original, baseline, marks, execution, universe, fee, **constraints)
             revised_fills, _ = rebalance(revised, final, marks, execution, universe, fee, **constraints)
@@ -77,10 +80,14 @@ def audit_opportunities(result: dict, data: MonthlyData) -> list[dict]:
             ):
                 raise ValueError(f"검토 주문의 체결 및 평가액을 재현할 수 없습니다 ({execution}, {arm}).")
             alternative = original.equity(next_marks)
+            # 단일 수정 포지션 차이를 최종 평가일까지 그대로 유지했을 때의 만기 기준 순효과
+            to_final_effect = float(revised.equity(final_marks) - original.equity(final_marks))
             rows.append({
                 "decision_date": step["decision_date"], "arm": arm,
                 "valuation_date": following["execution_date"],
+                "final_valuation_date": final_step["execution_date"],
                 "net_effect_krw": float(actual - alternative),
+                "to_final_effect_krw": to_final_effect,
                 "effect_pct_of_starting_book": float((actual - alternative) / Decimal(str(expected)) * 100),
                 "baseline_fills": _fill_quantities(baseline_fills), "actual_fills": _fill_quantities(revised_fills),
                 "accepted_edits": agent["call"]["accepted_edits"],

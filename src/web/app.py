@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import hmac
 import json
-from collections import Counter
+import os
+from collections import Counter, OrderedDict
 from dataclasses import asdict
 from datetime import date
 from itertools import chain
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
@@ -39,7 +42,35 @@ app = FastAPI(title="DART 공시 관계 온톨로지 & 가상투자 대시보드
 
 _EVAL_CACHE: dict[str, Any] | None = None
 _MONTHLY_DATA_CACHE: tuple[str, MonthlyData] | None = None
-_SCREENER_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_SCREENER_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+_SCREENER_CACHE_MAX = 32
+_LIVE_RECOMMEND_LOCK = Lock()
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _require_admin_if_remote(request: Request) -> None:
+    """로컬 루프백 외 원격 요청에서 유료 API 호출·승인 변조를 차단(WEB_ADMIN_TOKEN 검증)."""
+    host = (request.client.host if request.client else "") or ""
+    if host in _LOOPBACK_HOSTS:
+        return
+    expected = os.getenv("WEB_ADMIN_TOKEN", "").strip()
+    provided = (request.headers.get("x-admin-token") or "").strip()
+    if not expected or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="원격 요청에는 유효한 X-Admin-Token 인증이 필요합니다.")
+
+
+def _get_screener_cached(data: MonthlyData, as_of: date) -> dict[str, Any]:
+    cache_key = (str(_data_root().resolve()), as_of.isoformat())
+    cached = _SCREENER_CACHE.get(cache_key)
+    if cached is not None:
+        _SCREENER_CACHE.move_to_end(cache_key)
+        return cached
+    res = build_universe_screener(data, as_of)
+    res.pop("_payload", None)
+    _SCREENER_CACHE[cache_key] = res
+    while len(_SCREENER_CACHE) > _SCREENER_CACHE_MAX:
+        _SCREENER_CACHE.popitem(last=False)
+    return res
 
 MATCH_GRADE_GUIDE = [
     {
@@ -134,7 +165,13 @@ def _state_dir() -> Path:
 
 def _seed_simulation_if_needed(force: bool = False) -> None:
     s = load_settings(persist_salt=False)
-    repo = LocalFileRepository(s.data_dir / "state")
+    state_dir = s.data_dir / "state"
+    ent_p = state_dir / "gold_entities.json"
+    snap_p = state_dir / "ops_snapshots.json"
+    # 매 요청마다 전체 gold/ops 파일을 디스크에서 파싱하지 않고 비어있지 않은 상태 파일 존재만 O(1) 확인
+    if not force and ent_p.exists() and snap_p.exists() and ent_p.stat().st_size > 2 and snap_p.stat().st_size > 2:
+        return
+    repo = LocalFileRepository(state_dir)
     _, _, _, _, snapshots = repo.load_ops_bundle()
     entities, _, _, _, _, _, _ = repo.load_gold()
     if not force and entities and snapshots:
@@ -713,7 +750,8 @@ def api_graph(
 
 
 @app.post("/api/approve")
-def api_approve(req: ApproveRequest) -> dict[str, Any]:
+def api_approve(req: ApproveRequest, request: Request) -> dict[str, Any]:
+    _require_admin_if_remote(request)
     s = load_settings(persist_salt=False)
     return submit_cli_approval(s, req.signal_id, req.decision, reason=req.reason)
 
@@ -727,12 +765,7 @@ def api_screener(as_of_date: str | None = Query(default=None)) -> dict[str, Any]
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"시세·온톨로지 데이터 로드 실패: {exc}") from exc
     as_of = _resolve_as_of(data, as_of_date)
-    cache_key = (str(_data_root().resolve()), as_of.isoformat())
-    if cache_key not in _SCREENER_CACHE:
-        res = build_universe_screener(data, as_of)
-        res.pop("_payload", None)
-        _SCREENER_CACHE[cache_key] = res
-    return _SCREENER_CACHE[cache_key]
+    return _get_screener_cached(data, as_of)
 
 
 @app.get("/api/company/{entity_id}/dossier")
@@ -744,6 +777,11 @@ def api_company_dossier(entity_id: str, as_of_date: str | None = Query(default=N
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"데이터 로드 실패: {exc}") from exc
     as_of = _resolve_as_of(data, as_of_date)
+    if entity_id in data.universe:
+        scr = _get_screener_cached(data, as_of)
+        row = next((r for r in scr["stocks"] if r["entity_id"] == entity_id), None)
+        if row is not None:
+            return {"available": True, "as_of": scr["as_of"], "benchmark_context": scr["benchmark_context"], **row}
     dossier = build_company_dossier(data, entity_id, as_of)
     if dossier is None:
         return {"entity_id": entity_id, "as_of": as_of.isoformat(), "available": False}
@@ -751,14 +789,18 @@ def api_company_dossier(entity_id: str, as_of_date: str | None = Query(default=N
 
 
 @app.post("/api/recommend")
-def api_recommend(req: RecommendRequest) -> dict[str, Any]:
+def api_recommend(req: RecommendRequest, request: Request) -> dict[str, Any]:
     """2단계(Base Top-10 → Ontology 그래프 리랭킹) 실전 포트폴리오 추천 실행."""
+    if req.live:
+        _require_admin_if_remote(request)
     _seed_simulation_if_needed(force=False)
     try:
         data = _get_monthly_data()
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"데이터 로드 실패: {exc}") from exc
     as_of = _resolve_as_of(data, req.as_of_date)
+    if req.live and not _LIVE_RECOMMEND_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="이미 실시간 AI 추천이 진행 중입니다. 완료 후 다시 시도하세요.")
     try:
         rec = run_recommendation(
             data, as_of,
@@ -769,6 +811,9 @@ def api_recommend(req: RecommendRequest) -> dict[str, Any]:
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        if req.live:
+            _LIVE_RECOMMEND_LOCK.release()
     rec["markdown"] = render_recommendation_markdown(rec)
     return rec
 
