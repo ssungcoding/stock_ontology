@@ -1,8 +1,8 @@
 from datetime import date
 from decimal import Decimal
 
-from eval.opportunity_audit import audit_opportunities, compare_at_cutoff
-from src.backtest.monthly_data import MonthlyData, Quote
+from src.strategy.opportunity_audit import audit_opportunities, compare_at_cutoff
+from src.strategy.market_data import MonthlyData, Quote
 
 
 def test_weekend_cutoff_uses_previous_close_and_excludes_later_returns() -> None:

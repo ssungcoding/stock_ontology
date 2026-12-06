@@ -10,8 +10,8 @@ from typing import Any
 import httpx
 import pandas as pd
 
-from src.config import Settings
-from src.db_repo import LocalFileRepository
+from src.core.config import Settings
+from src.core.repository import LocalFileRepository
 from src.ingestion.opendart import OPENDART_BASE, save_bronze_parquet
 
 REPRT_LABELS = {

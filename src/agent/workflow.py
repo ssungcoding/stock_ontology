@@ -8,7 +8,7 @@ from ontology.validator import DisclosureEventNode, render_agent_schema_prompt
 from src.agent.factcheck import FactCheckContext, SignalDraft, verify_signal_draft
 from src.agent.mcp_client import Neo4jReadOnlyExplorer
 from src.graph.neo4j_sync import ExposurePath, InMemoryGraphStore, is_contract_active
-from src.paper_trader.hitl import HitlQueue
+from src.agent.hitl import HitlQueue
 
 
 @dataclass

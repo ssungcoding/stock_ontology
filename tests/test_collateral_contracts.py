@@ -2,10 +2,10 @@ from datetime import date
 
 from fastapi.testclient import TestClient
 
-from src.db_repo import LocalFileRepository
+from src.core.repository import LocalFileRepository
 from src.graph.neo4j_sync import is_contract_active
-from src.lake.collateral_contracts import build_collateral_contracts, parse_collateral_filing
-from src.lake.supply_contracts import SupplyParties
+from src.lake.parsers.collateral import build_collateral_contracts, parse_collateral_filing
+from src.lake.parsers.supply import SupplyParties
 from src.web import app as dashboard
 
 
@@ -89,8 +89,8 @@ def test_collateral_revision_and_web_filter_use_as_of_date(tmp_path, monkeypatch
 
     repo = LocalFileRepository(tmp_path)
     repo.save_collateral_contracts(contracts)
-    monkeypatch.setattr(dashboard, "_state_dir", lambda: tmp_path)
-    monkeypatch.setattr(dashboard, "_seed_simulation_if_needed", lambda **kwargs: None)
+    monkeypatch.setattr(dashboard.state, "_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(dashboard.state, "_seed_simulation_if_needed", lambda **kwargs: None)
     with TestClient(dashboard.app) as client:
         assert 'data-edge-filter="COLLATERAL"' in client.get("/").text
         for entity in ("00000001", "00000002"):

@@ -8,9 +8,9 @@ from typing import Any
 from eval.er_benchmark import run_er_benchmark
 from eval.factcheck_eval import run_factcheck_200_eval
 from eval.ontology_ablation import run_ontology_ablation
-from src.config import PROJECT_ROOT, load_settings
-from src.db_repo import LocalFileRepository
-from src.orchestrator import run_backfill
+from src.core.config import PROJECT_ROOT, load_settings
+from src.core.repository import LocalFileRepository
+from src.pipelines.backfill import run_backfill
 
 
 def run_all_and_write_report(reports_dir: Path | None = None, data_dir: Path | None = None) -> dict[str, Any]:

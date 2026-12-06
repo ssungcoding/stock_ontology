@@ -18,7 +18,7 @@ OpenDART 정형·XML 공시와 금융위 수정주가로 **기업관계 온톨�
 | 채무보증·금전대여 (`gold_contracts`) | **689건** | 외부·PF 보증(`external_credit_eq_pct`) vs 50%+ 종속·해외법인 보증(`subsidiary_credit_eq_pct`) 분리 |
 | 공급계약·수주 (`gold_supply_contracts` / `orders`) | **1,486건 / 2,681건** | 자회사 원공시 파싱 + 정정공시 증감 분리 + 연매출 대비 수주 비중(`orders_to_annual_rev_pct`) |
 | 담보제공 (`gold_collateral_contracts`) | **45건** | 담보 제공자·채무자·정정 체인 복원 |
-| CB·BW·유상증자 원문 조건 (`gold_financing_terms`) | **33건** | OpenDART XML 원문에서 발행금액·희석비율·자금용도·배정방식 추출 (`src/lake/financing_terms.py`) |
+| CB·BW·유상증자 원문 조건 (`gold_financing_terms`) | **33건** | OpenDART XML 원문에서 발행금액·희석비율·자금용도·배정방식 추출 (`src/lake/parsers/financing.py`) |
 | 주요 공시 이벤트 (`gold_events`) | **1,716건** | 9대 핵심 이벤트 분류 (`잠정실적`·절차공시 오분류 제거) |
 | PIT 공식 재무제표 (`gold_financials`) | **1,050건** | 제출일(`disclosed_date`) 기준 분기·연간 재무 + 수정주가 PIT 시총·PER·PBR |
 
@@ -30,7 +30,7 @@ OpenDART 정형·XML 공시와 금융위 수정주가로 **기업관계 온톨�
 
 1. **순수 Overlay 리플레이 (`diverged_base_rounds = 0`)**: 매 회차 `No-Ontology` 기준안(시장위험 판단 + 기본 주문)을 100% 그대로 재현하고, 온톨로지 근거가 규칙을 통과한 경우에만 추가·수정 주문을 덧씌웁니다.
 2. **연결 공시 경로 개방 + 자금조달 XML 구조화**: 1홉·2홉·보증거래처 악재(`CROSS_COMPANY_RISK`)와 자회사 수주·소각·배당(`CROSS_COMPANY_POSITIVE`)이 주문 검토까지 전달되도록 개방하고, CB·BW·유상증자 원문 조건(`financing_terms`)을 함께 제공합니다.
-3. **사전구간(`2024.02~2026.05`) 검증 시그널만 채택**: 백테스트 구간 밖(Out-of-Sample 전 구간) 검증([`eval/relationship_signal_gate.py`](eval/relationship_signal_gate.py))에서 역알파였던 자사 수주 추격(`SELF_SUPPLY_ORDER`)을 제거하고, 유효했던 **그룹 선도주(`ONTOLOGY_GROUP_LEADER`: 업종 상대강도 + 연결 계열사 동반 강세 + 외부보증 0%)**와 **연결 악재 회피**로 교체했습니다.
+3. **사전구간(`2024.02~2026.05`) 검증 시그널만 채택**: 백테스트 구간 밖(Out-of-Sample 전 구간) 검증([`src/strategy/signal_gate.py`](src/strategy/signal_gate.py))에서 역알파였던 자사 수주 추격(`SELF_SUPPLY_ORDER`)을 제거하고, 유효했던 **그룹 선도주(`ONTOLOGY_GROUP_LEADER`: 업종 상대강도 + 연결 계열사 동반 강세 + 외부보증 0%)**와 **연결 악재 회피**로 교체했습니다.
 4. **편입 종목 라이프사이클 관리 (`overlay_positions`)**: 온톨로지로 편입한 종목은 이후 회차마다 추세 훼손 손절·급등 고변동 익절을 자동 검토하며, `current_weight_pct` 명시로 비중 오기(`SELL` no-op)를 차단합니다.
 
 ---
@@ -90,11 +90,11 @@ python -m src.cli recommend --capital 50000000 --pick-count 5 --output-md report
 python -m src.cli simulate-config --config config/simulation.yaml
 
 # 4) v5.3 순수 Overlay 연결 공시 검토 백테스트 (하락장 6M / 1년 풀사이클)
-python -m eval.linked_opportunity_review --output-prefix kospi50_202606_202612_50m_v53_free_linked_final --live
-python -m eval.linked_opportunity_review --reference data/state/kospi50_202511_202612_1y_v4_free.json --output-prefix kospi50_202511_202612_1y_v53_free_linked_final --live
+python -m src.strategy.overlay_review --output-prefix kospi50_202606_202612_50m_v53_free_linked_final --live
+python -m src.strategy.overlay_review --reference data/state/kospi50_202511_202612_1y_v4_free.json --output-prefix kospi50_202511_202612_1y_v53_free_linked_final --live
 
 # 5) 사전구간(2024.02~2026.05) 관계 시그널 유효성 검증 & 전체 단위·통합 테스트
-python -m eval.relationship_signal_gate
+python -m src.strategy.signal_gate
 python -m pytest -q
 ```
 
@@ -109,12 +109,37 @@ python -m pytest -q
 
 ---
 
-## 6. 디렉터리 구성
+## 6. 단계·레이어별 디렉터리 구성
 
-- `src/ingestion/`, `src/lake/`: OpenDART·FSC 수집, XML 파서(보증·대여·공급망·담보·자금조달 `financing_terms.py`), 5단계 법인 ER, PIT 재무·수정주가
-- `src/backtest/`: `monthly_data.py`(PIT 피처·온톨로지 도시에), `monthly_sim.py`(자유 운용 시뮬레이터·손익 집계), `advisor.py`(스크리너·추천·시뮬레이션 분석), `engine.py`(5개년 이벤트 백테스트)
-- `eval/`: `linked_opportunity_review.py`(v5.3 순수 Overlay 연결 공시 검토), `opportunity_audit.py`(회차별 직접 기여 감사), `relationship_signal_gate.py`(사전구간 시그널 검증), ER·Ablation·Factcheck 평가
-- `src/web/`: FastAPI 백엔드(`app.py`) + 무의존성 인터랙티브 웹 UI(`index.html`)
-- `ontology/`, `src/agent/`, `src/paper_trader/`, `src/graph/`: 단일 스키마(`schema.yaml`), Cypher 자동수리·팩트체크 게이트, HITL 가상투자, Neo4j/PostgreSQL 동기화
-- `config/`, `deploy/`, `rules/`: `simulation.yaml`, `universe_kospi50.yaml`, `aliases.yaml`, 실행 스크립트
-- `tests/`: 전체 단위·통합·API 테스트 스위트 (`66 passed`)
+```text
+├── config/                     # 설정 일원화 (universe, aliases, simulation, signal_rules)
+├── ontology/                   # [Layer 0] 단일 온톨로지 스키마(schema.yaml) & Pydantic 검증(validator.py)
+├── sql/                        # [Layer 0] PostgreSQL DDL(01_init_schemas.sql) & Semantic View(02_semantic_views.sql)
+├── src/
+│   ├── core/                   # [공통 기반] config, db, repository(JSON/PG 원자 저장), fixtures
+│   ├── ingestion/              # [Stage 1 · Bronze] OpenDART·금융위 주가 수집 (opendart, fsc_prices)
+│   ├── lake/                   # [Stage 2 · Silver→Gold] entity_linking, silver_to_gold, financials
+│   │   └── parsers/            #   XML·공시 파서 (disclosures, credit, credit_enrichment, supply, collateral, financing)
+│   ├── graph/                  # [Stage 3 · Ontology Graph] Neo4j/인메모리 동기화 & 멀티홉 탐색 (neo4j_sync)
+│   ├── strategy/               # [Stage 4 · PIT 피처·백테스트·추천]
+│   │   ├── market_data.py      #   PIT 시세·재무 로더 & 지표 계산
+│   │   ├── ontology_context.py #   온톨로지 도시에 · 연결 이벤트 · 근거 검증(known_evidence)
+│   │   ├── portfolio_sim.py    #   자유 운용 체결 시뮬레이터 & LLM 플래너
+│   │   ├── reporting.py        #   마크다운 리포트 · CSV · 손익 집계(summarize_traded_pnl)
+│   │   ├── overlay_review.py   #   v5.3 순수 Overlay 연결 공시 검토 엔진
+│   │   ├── opportunity_audit.py#   회차별 직접 기여 감사
+│   │   ├── signal_gate.py      #   사전구간 관계 시그널 통계 검증
+│   │   ├── event_backtest.py   #   5개년 이벤트 백테스트 & Go/No-Go 게이트
+│   │   ├── screener.py         #   KOSPI 50 스크리너 & 2단계 AI 종목 추천
+│   │   └── sim_analytics.py    #   저장된 백테스트 카탈로그·분석 엔진
+│   ├── agent/                  # [Stage 5 · AI 에이전트 & HITL] workflow, factcheck, mcp_client, hitl, paper_trader
+│   ├── pipelines/              # [Stage 6 · 배치 오케스트레이션] backfill, daily_batch, ops
+│   ├── web/                    # [Stage 7 · 웹 플랫폼]
+│   │   ├── app.py, state.py    #   FastAPI 진입점 · 캐시 · 관리자 인증 가드
+│   │   ├── routes/             #   기능별 라우터 (advisor, graph, ops)
+│   │   └── static/             #   분리된 프론트엔드 정적 자산 (index.html, styles.css, app.js)
+│   └── cli.py                  # 단일 CLI 진입점 (python -m src.cli)
+├── eval/                       # 순수 정량 벤치마크 전용 (er_benchmark, ontology_ablation, factcheck_eval, run_all_evals)
+├── deploy/                     # 로컬·GCP 실행 스크립트
+└── tests/                      # 기능·레이어별 자동화 테스트 스위트 (66 passed)
+```

@@ -6,8 +6,8 @@ import pandas as pd
 
 from ontology.validator import DisclosureEventNode, EntityNode, EquityHoldingNode
 from src.graph.neo4j_sync import InMemoryGraphStore, is_contract_active
-from src.lake.contract_enrichment import build_credit_contract_poc
-from src.lake.contract_parser import (
+from src.lake.parsers.credit_enrichment import build_credit_contract_poc
+from src.lake.parsers.credit import (
     apply_bitemporal_contract_revisions,
     induty_code_to_name,
     parse_credit_contract_xml,
@@ -235,7 +235,7 @@ def test_directed_credit_risk_and_1hop_poc_comparison_with_industry() -> None:
 def test_codex_credit_1_factcheck_passes_credit_only_and_preserves_both_rcepts() -> None:
     """보증만으로 발견한 경보가 팩트체크를 통과하고, 지분+보증 병합 경로는 두 공시번호를 모두 보존."""
     from src.agent.workflow import AgentState, OntologySignalAgent
-    from src.paper_trader.hitl import HitlQueue
+    from src.agent.hitl import HitlQueue
 
     corp_master = [
         {"corp_code": "00100001", "corp_name": "갑건설", "stock_code": "100001"},
@@ -370,7 +370,7 @@ def test_codex_credit_2_and_3_orphan_amendment_and_needs_review_excluded() -> No
 
 def test_codex_credit_5_short_price_series_returns_none_and_excludes_credit_peers() -> None:
     """2일 시세로는 20일 수익률을 계산하지 않고 None 반환, 보증 노출 기업은 미연결 업종 비교군에서 제외."""
-    from src.lake.contract_enrichment import _calc_20d_return_pct
+    from src.lake.parsers.credit_enrichment import _calc_20d_return_pct
 
     short_px = pd.DataFrame(
         [
@@ -383,7 +383,7 @@ def test_codex_credit_5_short_price_series_returns_none_and_excludes_credit_peer
 
 def test_codex_credit_4_incremental_merge_preserves_prior_contracts(tmp_path) -> None:
     """부분 재실행(일부 문서만 파싱) 시 기존 Gold 계약 이력을 덮어쓰지 않고 증분 병합해야 함."""
-    from src.db_repo import LocalFileRepository
+    from src.core.repository import LocalFileRepository
 
     corp_master = [
         {"corp_code": "00100001", "corp_name": "갑건설", "stock_code": "100001"},

@@ -11,6 +11,8 @@ def test_web_dashboard_endpoints_in_process() -> None:
     r_html = client.get("/")
     assert r_html.status_code == 200
     assert "기업 가계도(온톨로지)" in r_html.text
+    assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
 
     r_ov = client.get("/api/overview")
     assert r_ov.status_code == 200

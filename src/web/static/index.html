@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>공시 인사이트 — 기업 가계도(온톨로지)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m8 12 6-6m-6 7 6 5"/><circle cx="5" cy="12" r="2.6"/><circle cx="17" cy="5" r="2.6"/><circle cx="17" cy="19" r="2.6"/></svg></span>
+      <span>공시 인사이트</span>
+    </div>
+
+    <nav class="tabs" aria-label="주 메뉴">
+      <button type="button" class="tab-btn active" data-tab="tab-advisor" aria-controls="tab-advisor" aria-current="page">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 7v6c0 5 3.5 7.5 8 9 4.5-1.5 8-4 8-9V7l-8-4Z"/><path d="m9.5 12.2 1.8 1.8 3.6-4"/></svg>
+        AI 투자 추천
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-sim" aria-controls="tab-sim">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19h18M5 15l4-5 4 3 6-8"/><circle cx="19" cy="5" r="1.5"/></svg>
+        실전 백테스트
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-graph" aria-controls="tab-graph">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 12h4m0 0V6h4m-4 6v6h4"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="3.5" width="5" height="5" rx="1"/><rect x="16" y="15.5" width="5" height="5" rx="1"/></svg>
+        기업 관계
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-hitl" aria-controls="tab-hitl">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 6-2 7-2 7h16s-2-1-2-7m-8 10a2 2 0 0 0 4 0"/></svg>
+        공시 경보
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-credit" aria-controls="tab-credit">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18m-14 5h4m-4-9V4h10v2"/></svg>
+        보증·대여
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-eval" aria-controls="tab-eval">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h16m-13-5 4-4 3 2 5-6"/><path d="M16 7h3v3"/></svg>
+        규칙·평가
+      </button>
+      <button type="button" class="tab-btn" data-tab="tab-pipeline" aria-controls="tab-pipeline">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+        데이터 품질
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">OpenDART · KRX · Ontology v4.1</div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar"><div id="modeBanner" class="data-status" role="status">데이터 로딩 중</div></header>
+    <main class="content">
+      <section class="panel" id="tab-advisor" aria-labelledby="advisorTitle">
+        <div class="page-head">
+          <div>
+            <h1 id="advisorTitle">AI 온톨로지 투자 추천 &amp; 스크리너</h1>
+            <p>1단계 추세·재무 Base Top-10 선별 → 2단계 12KB 기업관계 온톨로지 감사(자본희석·외부보증 지뢰 제거 &amp; 신선 수주·자회사 호재 승격)</p>
+          </div>
+          <div id="marketRegimePills" class="pill-row"></div>
+        </div>
+
+        <div class="card controls-card">
+          <form id="advisorForm" class="controls-wide">
+            <div class="field"><label for="advisorDate">기준일 (PIT 컷오프)</label><input id="advisorDate" type="date" required /></div>
+            <div class="field"><label for="advisorCapital">투자 자본금 (원)</label><input id="advisorCapital" type="number" min="1000000" step="1000000" value="50000000" required /></div>
+            <div class="field"><label for="advisorCash">목표 현금 (%)</label><input id="advisorCash" type="number" min="0" max="80" step="5" value="20" required /></div>
+            <div class="field"><label for="advisorTopK">편입 종목</label><select id="advisorTopK"><option value="3">3종목</option><option value="5" selected>5종목</option><option value="7">7종목</option></select></div>
+            <button type="button" class="action" id="btnRecFast">온톨로지 즉시 진단</button>
+            <button type="button" class="action-alt" id="btnRecLive">실시간 AI 리랭킹 (GPT)</button>
+          </form>
+          <div id="advisorStatus" class="muted" style="margin-top:8px" role="status"></div>
+        </div>
+
+        <div class="metrics" id="recMetrics"></div>
+
+        <div class="card" id="recResultCard">
+          <div class="card-head">
+            <div><h2 id="recCardTitle">최종 추천 포트폴리오</h2><span class="muted" id="recCardMeta"></span></div>
+            <span class="badge b-blue" id="recModeBadge">2단계 리랭커</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">순위</th><th scope="col">종목</th><th scope="col">상태</th><th scope="col">종가</th><th scope="col">배정 주수·금액</th><th scope="col">추세·재무</th><th scope="col">온톨로지 감사 근거</th></tr></thead>
+              <tbody id="recTableBody"><tr><td class="empty" colspan="7">추천 포트폴리오를 계산 중입니다...</td></tr></tbody>
+            </table>
+          </div>
+          <div id="recSwapsBox" class="swap-grid" hidden></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>계열사·공급망 연결 이벤트 피드</h2><span class="muted">자회사 자본희석·신용 악재(RISK) 및 수주·주주환원 호재(POSITIVE) 실시간 전이</span></div>
+            <div class="seg-tabs" id="feedFilterTabs">
+              <button type="button" class="seg-btn active" data-feed="ALL">전체</button>
+              <button type="button" class="seg-btn" data-feed="RISK">RISK 악재</button>
+              <button type="button" class="seg-btn" data-feed="POSITIVE">POSITIVE 호재</button>
+            </div>
+          </div>
+          <div id="linkedEventsFeed" class="feed-list"><p class="empty">연결 이벤트 로딩 중...</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>KOSPI 50 온톨로지 인텔리전스 스크리너</h2><span class="muted" id="screenerMeta">행을 클릭하면 해당 기업의 관계 그래프로 바로 이동합니다</span></div>
+          </div>
+          <div class="controls-filter">
+            <input id="screenerSearch" type="search" placeholder="종목명·코드 검색" />
+            <select id="screenerIndustry"><option value="">전체 업종</option></select>
+            <select id="screenerSort">
+              <option value="total_score">종합 점수순</option>
+              <option value="base_score">기본 추세·재무순</option>
+              <option value="onto_delta">온톨로지 보정순</option>
+              <option value="return_1m_pct">1개월 수익률순</option>
+              <option value="orders_to_annual_rev_pct">수주/연매출%순</option>
+              <option value="external_credit_eq_pct">외부 우발채무순</option>
+              <option value="pbr">저PBR순</option>
+            </select>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">종목 (업종)</th><th scope="col">종가 · 1M / 3M</th><th scope="col">업종 · 계열 대비</th><th scope="col">PER · PBR · ROE</th><th scope="col">3M 수주 (매출%)</th><th scope="col">보증 (외부 / 종속)</th><th scope="col">온톨로지 시그널</th><th scope="col">점수</th></tr></thead>
+              <tbody id="screenerBody"><tr><td class="empty" colspan="8">스크리너 데이터 로딩 중...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-sim" aria-labelledby="simTitle" hidden>
+        <div class="page-head">
+          <div><h1 id="simTitle">실전 워크포워드 백테스트</h1><p id="simSubtitle">저장된 KOSPI 50 실전 LLM 시뮬레이션(1년 풀사이클 · 6개월 폭락장 · 2단계 리랭커) 비교 분석</p></div>
+        </div>
+
+        <div class="card controls-card">
+          <div class="controls-sim" style="grid-template-columns:minmax(260px,1fr) auto auto auto">
+            <div class="field"><label for="simSelect">실험 선택</label><select id="simSelect"></select></div>
+            <a id="btnCsvOnt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">Ontology CSV ↓</a>
+            <a id="btnCsvTxt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#" hidden>관계 평문 CSV ↓</a>
+            <a id="btnCsvNo" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">No-Ontology CSV ↓</a>
+          </div>
+        </div>
+
+        <div class="metrics" id="simArmCards"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>일별 누적 수익률 추이 (%)</h2><span class="muted" id="simMetaNote"></span></div>
+          </div>
+          <div class="chart-legend" id="simChartLegend"></div>
+          <div class="padded" style="padding-top:6px"><svg id="simChartSvg" class="sim-chart" viewBox="0 0 960 270" role="img" aria-label="4전략 누적 수익률 곡선"></svg></div>
+        </div>
+
+        <div class="card" id="simSwapsCard" hidden>
+          <div class="card-head"><div><h2>온톨로지 월별 교체 인과 감사</h2><span class="muted">동일 현금 비중에서 온톨로지가 승격·강등한 종목과 다음 구간 수익률 차이</span></div></div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">결정일</th><th scope="col">승격 / 편입 (+)</th><th scope="col">강등 / 제외 (−)</th><th scope="col">다음 구간 격차</th></tr></thead>
+              <tbody id="simSwapsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>전체 거래 종목 손익 요약 (전량매도 0주 포함)</h2><span class="muted">실현손익 + 미청산 평가손익 통합 집계</span></div>
+            <div class="seg-tabs" id="simPnlTabs">
+              <button type="button" class="seg-btn active" data-pnl-arm="ontology">Ontology GPT</button>
+              <button type="button" class="seg-btn" id="btnPnlTxt" data-pnl-arm="relation_text" hidden>관계 사실 평문 GPT</button>
+              <button type="button" class="seg-btn" data-pnl-arm="no_ontology">No-Ontology GPT</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">종목</th><th scope="col">최종 보유 (매수/매도)</th><th scope="col">평균 매수가</th><th scope="col">평가금액</th><th scope="col">실현손익</th><th scope="col">총손익 (수익률)</th></tr></thead>
+              <tbody id="simPnlBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>회차별 보유 및 다음 구간 수익률</h2></div>
+          <div class="table-scroll">
+            <table>
+              <thead id="simRoundsHead"><tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr></thead>
+              <tbody id="simRoundsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-graph" aria-labelledby="graphTitle" hidden>
+        <div class="page-head">
+          <h1 id="graphTitle">기업 관계 탐색</h1>
+        </div>
+
+        <div class="card controls-card">
+          <form id="graphForm" class="controls">
+            <div class="field">
+              <label for="companySearch">기업 검색</label>
+              <div class="search-field">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+                <input id="companySearch" type="search" placeholder="기업명 또는 종목코드" autocomplete="off" />
+              </div>
+            </div>
+            <div class="field"><label for="entitySelect">선택 기업</label><select id="entitySelect" required></select></div>
+            <div class="field"><label for="asOfInput">기준일</label><input id="asOfInput" type="date" required /></div>
+            <div class="field">
+              <label for="viewModeSelect">표시 범위</label>
+              <select id="viewModeSelect"><option value="core">핵심 관계</option><option value="expanded">확장 관계</option></select>
+            </div>
+            <button class="action" id="btnQueryGraph" type="submit">조회</button>
+          </form>
+          <div class="preset-row" id="presetChips" aria-label="대표 기업"></div>
+        </div>
+
+        <div class="metrics" id="graphMetrics" aria-label="기업 관계 요약">
+          <div class="card metric"><div class="metric-label">직접 지분</div><strong class="metric-value">—</strong></div>
+          <div class="card metric"><div class="metric-label">표시 보증·대여</div><strong class="metric-value">—</strong></div>
+          <div class="card metric"><div class="metric-label">표시 노출 경로</div><strong class="metric-value">—</strong></div>
+        </div>
+
+        <div class="graph-layout">
+          <div class="card graph-card">
+            <div class="card-head">
+              <h2>관계 그래프</h2>
+              <div class="graph-toolbar" aria-label="그래프 크기">
+                <button type="button" id="zoomOut" aria-label="축소">−</button>
+                <button type="button" id="zoomIn" aria-label="확대">+</button>
+                <button type="button" id="zoomReset" aria-label="크기 초기화">초기화</button>
+              </div>
+            </div>
+            <div class="legend" id="edgeLegend" aria-label="관계 유형 필터">
+              <button type="button" class="legend-btn active" data-edge-filter="ALL" aria-pressed="true">전체</button>
+              <button type="button" class="legend-btn" data-edge-filter="EQUITY" aria-pressed="false"><i class="swatch" style="--swatch:#63789f"></i>지분 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="EXEC" aria-pressed="false"><i class="swatch" style="--swatch:#7952c5"></i>임원 겸직 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="DEBT_GUARANTEE" aria-pressed="false"><i class="swatch" style="--swatch:#b93750"></i>채무보증 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="MONEY_LOAN" aria-pressed="false"><i class="swatch" style="--swatch:#b45e24"></i>금전대여 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="SUPPLY" aria-pressed="false"><i class="swatch" style="--swatch:#087b82"></i>공급망 <span class="cnt"></span></button>
+              <button type="button" class="legend-btn" data-edge-filter="COLLATERAL" aria-pressed="false"><i class="swatch" style="--swatch:#258142"></i>담보제공 <span class="cnt"></span></button>
+            </div>
+            <div class="svg-wrap">
+              <svg id="graphSvg" class="graph-svg" viewBox="0 0 1040 520" role="group" aria-label="기업 관계 그래프"></svg>
+            </div>
+            <div class="graph-foot muted">
+              <span class="node-legend">
+                <span><i class="swatch" style="--swatch:#273e91"></i>기준 기업</span>
+                <span><i class="swatch" style="--swatch:#647ac9"></i>상장</span>
+                <span><i class="swatch" style="--swatch:#ad803e"></i>비상장</span>
+              </span>
+              <span id="graphCountNote" role="status">관계 조회 중</span>
+            </div>
+          </div>
+
+          <aside class="card inspector" aria-labelledby="inspectorTitle">
+            <div class="card-head"><h2 id="inspectorTitle">공시 근거</h2><span class="muted" id="evidenceCount"></span></div>
+            <div id="nodeDetailBox" class="inspector-body"><p class="muted">기업 노드를 선택하세요.</p></div>
+            <div id="industryPeerBar" class="peer-list"></div>
+          </aside>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>노출 경로</h2><span class="muted" id="exposureCount"></span></div>
+          <div class="table-scroll">
+            <table><thead><tr><th scope="col">대상 기업</th><th scope="col">연결 경로</th><th scope="col">매칭</th><th scope="col">근거 공시</th></tr></thead><tbody id="exposureList"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-hitl" class="panel" aria-labelledby="alertTitle" hidden>
+        <div class="page-head"><div><h1 id="alertTitle">공시 경보</h1><p>경보 검토 · 가상투자</p></div><span class="badge b-blue" id="pendingCount"></span></div>
+        <div class="card">
+          <div class="card-head"><h2>경보 목록</h2><span id="alertFeedback" class="feedback" role="status"></span></div>
+          <div class="table-scroll">
+            <table><thead><tr><th scope="col">대상 기업</th><th scope="col">신호일</th><th scope="col">근거</th><th scope="col">우선순위</th><th scope="col">결정</th></tr></thead><tbody id="alertTable"></tbody></table>
+          </div>
+        </div>
+        <div class="metrics" id="kpiCards" aria-label="가상투자 지표"></div>
+        <div class="card">
+          <div class="card-head"><h2>매도 방어율 추이</h2><span class="muted">%p</span></div>
+          <svg id="chartSvg" class="chart-svg" viewBox="0 0 900 220" role="img" aria-label="일별 매도 방어율"></svg>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>가상투자 포지션</h2></div>
+          <div class="table-scroll">
+            <table><thead><tr><th scope="col">포지션</th><th scope="col">대상 기업</th><th scope="col">방향</th><th scope="col">승인일</th><th scope="col">체결일</th><th scope="col">상태</th><th scope="col">손익·방어율</th></tr></thead><tbody id="posTable"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-credit" class="panel" aria-labelledby="creditTitle" hidden>
+        <div class="page-head"><div><h1 id="creditTitle">보증·대여</h1><p id="creditDate">계약 현황 · 1홉 비교</p></div></div>
+        <div id="creditPocBox" class="panel">계약 데이터 로딩 중</div>
+      </section>
+
+      <section id="tab-pipeline" class="panel" aria-labelledby="pipelineTitle" hidden>
+        <div class="page-head"><div><h1 id="pipelineTitle">데이터 품질</h1><p>처리 단계 · 법인 매칭</p></div></div>
+        <div class="metrics" id="pipelineLayers"></div>
+        <div class="card">
+          <div class="card-head"><h2>법인 매칭 분포</h2><span class="muted">단계별 기준 점수</span></div>
+          <div class="table-scroll">
+            <table><thead><tr><th scope="col">등급</th><th scope="col">기준 점수</th><th scope="col">집계</th><th scope="col">예시</th></tr></thead><tbody id="matchGradeTable"></tbody></table>
+          </div>
+        </div>
+        <div class="two-cols">
+          <div class="card padded">
+            <h2>경보 규칙 기준</h2>
+            <dl class="fact-grid">
+              <div><dt>활성 조건</dt><dd>학습 표본 15건 이상 · 순효과 양수</dd></div>
+              <div><dt>거래 비용</dt><dd>왕복 0.50%</dd></div>
+              <div><dt>기본 우선순위</dt><dd>1.0</dd></div>
+              <div><dt>일반 경보 3회 무시</dt><dd>0.5</dd></div>
+            </dl>
+          </div>
+          <div class="card padded">
+            <h2>저장 데이터</h2>
+            <dl class="fact-grid" id="dataInventory"></dl>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-eval" class="panel" aria-labelledby="evalTitle" hidden>
+        <div class="page-head"><div><h1 id="evalTitle">백테스트</h1><p>학습·검증 구간 · 합성 테스트</p></div></div>
+        <div class="card">
+          <div class="card-head"><h2>공시 유형별 결과</h2><span class="muted">공시 사건 단위</span></div>
+          <div class="table-scroll">
+            <table><thead><tr><th scope="col">공시 유형</th><th scope="col">방향</th><th scope="col">학습 사건</th><th scope="col">20일 CAR</th><th scope="col">학습 순효과</th><th scope="col">검증 사건</th><th scope="col">검증 순효과</th><th scope="col">판정</th></tr></thead><tbody id="btTable"></tbody></table>
+          </div>
+        </div>
+        <div class="two-cols">
+          <div class="card padded"><h2>온톨로지 비교 <span class="muted">· 합성 60문항</span></h2><div id="ablationBars"></div></div>
+          <div class="card padded"><h2>개체 연결 · 팩트체크</h2><dl class="fact-grid" id="evalSummaryBox"></dl></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

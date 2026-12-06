@@ -5,20 +5,15 @@ from datetime import date, timedelta
 
 from ontology.validator import DisclosureEventNode, EntityNode, EquityHoldingNode
 from src.agent.workflow import AgentState, OntologySignalAgent
-from src.config import load_settings
+from src.core.config import load_settings
 from src.graph.neo4j_sync import InMemoryGraphStore
 from src.lake.entity_linking import EntityLinker, make_person_key
 from src.lake.silver_to_gold import apply_pit_revisions, build_gold_prices
-from src.orchestrator import (
-    replay_recent_live_signals,
-    run_backfill,
-    run_daily_batch,
-    run_doctor,
-    submit_cli_approval,
-    sync_state_to_databases,
-)
-from src.paper_trader.hitl import HitlQueue
-from src.paper_trader.trader import PaperTrader
+from src.pipelines.daily_batch import replay_recent_live_signals, run_daily_batch
+from src.pipelines.backfill import run_backfill
+from src.pipelines.ops import run_doctor, submit_cli_approval, sync_state_to_databases
+from src.agent.hitl import HitlQueue
+from src.agent.paper_trader import PaperTrader
 
 
 def cmd_init_env() -> None:
@@ -242,7 +237,7 @@ def main() -> None:
         for k, v in res.items():
             print(f"  - {k}: {v}")
     elif args.command == "enrich-contracts":
-        from src.lake.contract_enrichment import run_contract_enrichment
+        from src.lake.parsers.credit_enrichment import run_contract_enrichment
 
         s = load_settings(persist_salt=False)
         res = run_contract_enrichment(s, max_docs=args.max_docs)
@@ -256,13 +251,13 @@ def main() -> None:
         for k, v in res.items():
             print(f"  - {k}: {v}")
     elif args.command == "enrich-supply":
-        from src.lake.supply_contracts import run_supply_enrichment
+        from src.lake.parsers.supply import run_supply_enrichment
 
         results = run_supply_enrichment(load_settings(persist_salt=False), cached_only=args.cached_only)
         for name, count in results.items():
             print(f"{name}: {count}")
     elif args.command == "enrich-collateral":
-        from src.lake.collateral_contracts import run_collateral_enrichment
+        from src.lake.parsers.collateral import run_collateral_enrichment
 
         results = run_collateral_enrichment(load_settings(persist_salt=False), cached_only=args.cached_only)
         for name, count in results.items():
@@ -283,7 +278,8 @@ def main() -> None:
             print(f"  - {k}: {v}")
     elif args.command == "simulate-config":
         from pathlib import Path
-        from src.backtest.monthly_sim import ARMS, run_config_simulation
+        from src.strategy.reporting import ARMS
+        from src.strategy.portfolio_sim import run_config_simulation
 
         settings = load_settings(persist_salt=False)
         result = run_config_simulation(settings, Path(args.config), mock=args.mock)
@@ -297,12 +293,12 @@ def main() -> None:
             print(f"매매 CSV ({arm}): {p}")
     elif args.command == "recommend":
         from pathlib import Path
-        from src.backtest.advisor import (
+        from src.strategy.screener import (
             load_universe_ids,
             render_recommendation_markdown,
             run_recommendation,
         )
-        from src.backtest.monthly_data import load_monthly_data
+        from src.strategy.market_data import load_monthly_data
 
         s = load_settings(persist_salt=False)
         uni_ids = load_universe_ids(args.universe)
