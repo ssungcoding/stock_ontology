@@ -7,14 +7,12 @@ from src.strategy.ontology_context import build_decision_input
 from src.strategy.portfolio_sim import (
     Action,
     ActionPlan,
-    MarketRiskPlan,
     Portfolio,
     Position,
     _audit_evidence,
     mock_plan,
     rebalance,
     simulate_monthly,
-    render_relation_facts,
 )
 
 
@@ -73,15 +71,13 @@ def test_cutoff_excludes_future_prices_filings_relations_and_industry():
         holdings=[holding], credit=[guarantee],
         industries=[{"entity_id": "a", "observed_on": next_day, "induty_code": "99999"}],
     )
-    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=.25)
+    payload = build_decision_input(data, as_of)
     assert payload["market"][0]["last_close_krw"] == 120
     assert payload["market"][0]["return_1m_pct"] == 20
     assert [item["title"] for item in payload["recent_disclosures"]] == ["공개된 공시"]
     assert payload["ontology"]["equity"]["facts"] == []
     assert payload["ontology"]["debt_guarantees"]["facts"] == []
     assert payload["ontology"]["industry"] == [{"entity_id": "a", "induty_code": None}]
-    simple = build_decision_input(data, as_of, {}, with_ontology=False, initial_decision=True, fee_pct=.25)
-    assert simple == {key: value for key, value in payload.items() if key != "ontology"}
 
 
 def test_initial_sell_forbidden_and_unknown_order_rejected():
@@ -156,61 +152,6 @@ def test_cash_rations_buys_and_final_step_has_no_calls():
     assert result["final_valuation_date"] == "2026-11-02"
 
 
-def test_free_cash_checks_market_budget_before_company_selection_and_at_fill():
-    prior, start, second, final = (date(2026, 6, day) for day in (1, 2, 4, 5))
-    data = MonthlyData(
-        universe=("a", "b"), company_names={},
-        quotes={
-            "a": [_quote(prior), _quote(start), _quote(second, 200_000), _quote(final, 200_000)],
-            "b": [_quote(day) for day in (prior, start, second, final)],
-        },
-        index={day: Decimal(1000) for day in (prior, start, second, final)},
-    )
-
-    market_dates = []
-
-    def market_risk(payload):
-        assert set(payload) == {"as_of", "next_decision_date", "benchmark_context"}
-        assert payload["benchmark_context"]["kospi_date"] <= payload["as_of"]
-        assert payload["next_decision_date"] > payload["as_of"]
-        market_dates.append(payload["as_of"])
-        return MarketRiskPlan(max_stock_weight_pct=25, rationale="시장 위험"), {"response_id": payload["as_of"]}
-
-    def decide(payload):
-        assert payload["market_risk"]["max_stock_weight_pct"] == 25
-        entities = ("a", "b") if payload["initial_decision"] else ("b",)
-        weight = 20
-        if payload["initial_decision"] and "relation_facts" in payload:
-            entities = ("a",)
-            weight = 17
-        actions = [Action(entity_id=e, action="BUY", target_weight_pct=weight,
-                          rationale="종목 호재", cited_evidence=[f"PRICE:{e}"]) for e in entities]
-        return ActionPlan(actions=actions), {"model": "mock"}
-
-    result = simulate_monthly(data, decide, Decimal(".0025"), model="mock", mode="mock",
-                              decision_dates=(start, second, final), market_risk_planner=market_risk,
-                              include_relation_text=True)
-    assert result["shared_market_risk"]
-    assert market_dates == ["2026-06-01", "2026-06-03"]
-    for step in result["timeline"][:-1]:
-        agents = step["agents"]
-        assert {a["market_risk_call"]["response_id"] for a in agents.values()} == {step["as_of"]}
-        assert "ontology" not in agents["relation_text"]["input"]
-        assert "relation_facts" not in agents["no_ontology"]["input"]
-        assert agents["relation_text"]["input"]["relation_facts"] == render_relation_facts(agents["ontology"]["input"]["ontology"])
-    for arm in ("ontology", "no_ontology", "relation_text"):
-        entry, drift = (s["agents"][arm] for s in result["timeline"][:-1])
-        book = entry["portfolio_after_trade"]
-        assert 0 < sum(p["market_value_krw"] for p in book["positions"]) <= .25 * book["asset_krw"]
-        expected = set() if arm == "relation_text" else {"market_exposure_limited"}
-        assert {a["reason"] for a in entry["adjustments"]} == expected
-        assert drift["fills"] == []
-        assert [a["reason"] for a in drift["adjustments"]] == ["market_exposure_limited"]
-    assert result["timeline"][-1]["agents"] == {}
-    first_agents = result["timeline"][0]["agents"]
-    assert first_agents["relation_text"]["portfolio_after_trade"]["cash_krw"] > first_agents["ontology"]["portfolio_after_trade"]["cash_krw"]
-
-
 def test_config_schedule_dates_and_financials_pit_cutoff() -> None:
     """YAML 리밸런싱 주기(월 1·2·3회) 생성 및 제출일 기준 재무제표 미래 누수 차단 검증."""
     from src.strategy.portfolio_sim import generate_decision_dates
@@ -246,7 +187,7 @@ def test_config_schedule_dates_and_financials_pit_cutoff() -> None:
         ],
     )
     payload = build_decision_input(
-        data, date(2025, 10, 31), {}, with_ontology=False, initial_decision=True, fee_pct=0.25, include_financials=True,
+        data, date(2025, 10, 31), include_financials=True,
     )
     # 2025-11-14 제출된 3Q 보고서는 2025-10-31 컷오프에서 절대 보이면 안 됨!
     assert len(payload["financials"]) == 1

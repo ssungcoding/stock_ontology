@@ -1,26 +1,23 @@
 from __future__ import annotations
 
 import csv
+import io
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
 from src.strategy.ontology_context import known_evidence
+from src.strategy.web_gpt import is_post_as_of_url
 
 
 STARTING_CASH = Decimal("10000000")
 
 
-ARMS = {
-    "ontology": "Ontology GPT", "no_ontology": "No-Ontology GPT",
-    "relation_text": "관계 사실 평문 GPT",
-    "kospi": "KOSPI 단순 보유", "equal_weight": "36종목 균등 보유",
-}
-
-
-GPT_ARMS = ("ontology", "no_ontology")
+ARMS = {"no_ontology": "일반 GPT", "ontology": "온톨로지 GPT"}
+GPT_ARMS = tuple(ARMS)
 
 
 def max_drawdown(values: list[float], initial_cash: float = float(STARTING_CASH)) -> float:
@@ -41,13 +38,13 @@ def _money(value: float) -> str:
 
 
 ADJUSTMENT_NAMES = {
-    "market_exposure_limited": "시장 위험 판단으로 매수 수량 제한",
     "unknown_entity": "유니버스 밖 종목", "duplicate_action": "중복 주문", "initial_sell_forbidden": "최초 매도 차단",
     "no_position_to_sell": "미보유 매도 차단", "target_weight_clamped": "목표 비중 보정",
     "sell_not_tradable": "매도 체결 불가", "buy_not_tradable": "매수 체결 불가",
     "no_whole_share_needed": "추가 매수 1주 미만", "cash_limited": "현금 한도 적용",
     "overweight_untradable": "체결 불가로 초과 비중 잔존", "unavailable_evidence": "입력에 없는 인용 제외",
     "no_verified_evidence": "유효 근거 부족",
+    "post_as_of_url": "기준일 이후 날짜 URL 제외",
     "unrelated_evidence": "주문 종목과 무관한 인용 제외",
 }
 
@@ -85,7 +82,7 @@ def summarize_traded_pnl(
     nm: dict[str, dict[str, Any]] = {}
     if len(tl) >= 2:
         last_agent = (tl[-2].get("agents") or {}).get(arm) or {}
-        pa = last_agent.get("portfolio_after_trade") or last_agent.get("portfolio") or {}
+        pa = last_agent.get("portfolio_after_trade") or {}
         pos_map = {p["entity_id"]: p for p in pa.get("positions") or ()}
         nm = last_agent.get("next_month") or {}
 
@@ -133,20 +130,19 @@ def render_monthly_report(result: dict) -> str:
     u_cnt = len(result["universe"])
     init_krw = result.get("initial_cash_krw", float(STARTING_CASH))
     start_dt = result.get("start_decision_date", "2026-06-01")
-    arm_labels = {key: ARMS[key] for key in result["comparison"]}
-    arm_labels["equal_weight"] = f"{u_cnt}종목 균등 보유"
-    arms = tuple(result["timeline"][0]["agents"])
+    arms = GPT_ARMS
+    arm_labels = ARMS
     lines = [
-        "# 워크포워드 가상투자 시뮬레이션 리포트",
+        "# 일반 GPT와 온톨로지 GPT의 과거 매매 재평가",
         "",
         f"- 실행 모드 **{result['mode']}** · 모델 **{_markdown(result['model'])}** · 시작 자본 **{_money(init_krw)}원** · 대상 **{u_cnt}종목**",
         f"- **{start_dt} ~ {result['final_decision_date']}** ({result.get('decision_count', len(result['timeline'])-1)}회 결정) · 최종 평가 **{result['final_valuation_date']} 종가**",
-        f"- 매수·매도 각각 {result['fee_per_side_pct']:.2f}% · 종목당 상한 {result.get('position_cap_pct', 30.0):.0f}% · 재무제표 포함 **{'YES' if result.get('include_financials') else 'NO'}**",
-        "- 각 결정은 전일까지의 저장 데이터만 사용했습니다. 거래일 당일 종가는 체결과 평가에만 사용했습니다.",
+        f"- 매수·매도 각각 {result['fee_per_side_pct']:.2f}% · 종목당 상한 {result.get('position_cap_pct', 30.0):.0f}%",
+        f"- 종목 목록 작성일 {result.get('universe_as_of','미상')} · 과거 종목 선정 편향 가능",
+        "- 모의 체결 점검용이며 GPT 성과로 사용할 수 없습니다." if result["mode"] == "mock" else
+        "- 현재 웹과 모델 지식에 이후 정보가 포함될 수 있습니다. 예측력 검증에 사용할 수 없습니다.",
         "- 금액은 원 단위 반올림 표기입니다. 평균 취득가는 매수 수수료를 포함하며, 최종 평가는 미청산 상태입니다.",
     ]
-    if result.get("shared_market_risk"):
-        lines.append("- 세 전략은 회차마다 동일한 시장 위험 판단을 받았고, 각자 매수·매도·보유와 현금 비중을 결정했습니다.")
     lines.extend([
         "",
         "## 최종 비교",
@@ -157,39 +153,45 @@ def render_monthly_report(result: dict) -> str:
     for key, label in arm_labels.items():
         row = result["comparison"][key]
         lines.append(f"| {label} | {_money(row['final_krw'])} | {row['return_pct']:+.2f}% | {row['mdd_pct']:.2f}% | {_money(row['fees_krw'])} |")
-    fills = len(result["timeline"][0]["benchmarks"]["equal_weight"]["fills"])
-    # 온톨로지 전용 근거 인용률 집계 (가격·본인공시·재무제표 외 온톨로지/연결이벤트/수주집계 접수번호 인용 비율)
     onto_trades, onto_cited = 0, 0
     for step in result["timeline"][:-1]:
         oa = step.get("agents", {}).get("ontology")
         if not oa:
             continue
         inp = oa["input"]
-        base_ev = (
-            {r["evidence"] for r in inp.get("market", [])}
-            | {r["receipt"] for r in inp.get("recent_disclosures", [])}
-            | {r["receipt"] for r in inp.get("financials", []) if r.get("receipt")}
-        )
-        onto_only = known_evidence(inp) - base_ev
+        onto_only = known_evidence(inp)
         for act in oa.get("evidence_validated_actions", []):
             if act["action"] in ("BUY", "SELL"):
                 onto_trades += 1
                 if set(act["cited_evidence"]) & onto_only:
                     onto_cited += 1
     onto_cite_pct = (onto_cited / onto_trades * 100.0) if onto_trades else 0.0
-    ew_meta = result["timeline"][0]["benchmarks"]["equal_weight"]
-    ew_note = (
-        f"- 균등 보유는 첫 체결일 거래 가능한 {fills}종목에 동일 금액(1/N)을 소수점 지수형으로 배정했습니다(편도 비용 적용, 현금 0%)."
-        if ew_meta.get("mode") == "fractional_equal_weight"
-        else f"- 균등 보유는 {u_cnt}종목에 같은 초기 예산을 배정했고 {fills}종목을 체결했습니다. 미체결 배정액과 정수주 잔액은 현금입니다."
-    )
+    post_url_rounds = {arm: 0 for arm in arms}
+    total_decisions = len(result["timeline"]) - 1
+    for step in result["timeline"][:-1]:
+        as_of_dt = date.fromisoformat(step["as_of"])
+        for arm in arms:
+            ag = (step.get("agents") or {}).get(arm) or {}
+            urls = (ag.get("call") or {}).get("urls") or ()
+            if any(is_post_as_of_url(u, as_of_dt) for u in urls):
+                post_url_rounds[arm] += 1
+    extra_notes = [
+        f"- 최대낙폭은 일별 종가 평가자산과 시작 자본을 사용했습니다. {result.get('position_cap_pct', 30.0):.0f}% 상한은 리밸런싱 체결 기준입니다.",
+        f"- 온톨로지 GPT 매수·매도 결정 중 **관계 근거 인용** **{onto_cited}/{onto_trades}건 ({onto_cite_pct:.1f}%)**.",
+        f"- 기준일 이후 날짜가 포함된 검색 URL 발견 회차: 일반 GPT **{post_url_rounds['no_ontology']}/{total_decisions}회**, "
+        f"온톨로지 GPT **{post_url_rounds['ontology']}/{total_decisions}회** (해당 URL은 매매 근거 채택에서 차단).",
+    ]
+    if result.get("verified_signal_families") is not None:
+        vfams = result["verified_signal_families"]
+        extra_notes.append(
+            f"- 사전 검증(비용 차감) 통과 관계 신호 필터: **{len(vfams)}종**"
+            + (f" (`{', '.join(vfams)}`)" if vfams else " (통과 신호 없음 — 미검증 관계 이벤트 매매 입력 제외)")
+            + "."
+        )
+    extra_notes.append("- 저장된 수정주가의 수집 이전 정정 이력은 확인할 수 없습니다.")
     lines.extend([
         "",
-        ew_note,
-        "- KOSPI는 지수 종가를 1단위 가격으로 삼은 가상 지수 포지션입니다. 매수 시 편도 비용을 적용했습니다.",
-        f"- 최대낙폭은 일별 종가 평가자산과 시작 자본을 사용했습니다. {result.get('position_cap_pct', 30.0):.0f}% 상한은 리밸런싱 체결 기준입니다.",
-        f"- Ontology GPT 매수·매도 결정 중 **온톨로지 전용 근거 인용**: **{onto_cited}/{onto_trades}건 ({onto_cite_pct:.1f}%)**.",
-        "- 저장된 수정주가의 수집 이전 정정 이력은 확인할 수 없습니다. 업종은 OpenDART 기업개황(KSIC) 최신 구조 분류를 사용했습니다.",
+        *extra_notes,
         "",
         "## 회차별 자산 추이",
         "",
@@ -231,7 +233,7 @@ def render_monthly_report(result: dict) -> str:
                 f"{final_step['asset_krw'][arm] - init_krw:+,.0f} ({(final_step['asset_krw'][arm]/init_krw - 1)*100:+.2f}%) |"
             )
 
-    lines.extend(["", "## 월별 GPT 결정과 이후 결과"])
+    lines.extend(["", "## 회차별 GPT 결정과 이후 결과"])
     for step in result["timeline"][:-1]:
         for key in arms:
             agent = step["agents"][key]
@@ -239,16 +241,9 @@ def render_monthly_report(result: dict) -> str:
                 "", f"### {step['decision_date']} · {ARMS[key]}",
                 "", f"다음 평가일 {step['period_end_date']}까지 포트폴리오 수익률 **{step['period_return_pct'][key]:+.2f}%**",
             ])
-            if risk := agent["input"].get("market_risk"):
-                book = agent["portfolio_after_trade"]
-                cash_pct = book["cash_krw"] / book["asset_krw"] * 100
-                lines.extend([
-                    "", f"모델이 정한 주식 비중 상한 **{risk['max_stock_weight_pct']:g}%** · 체결 후 현금 **{cash_pct:.2f}%**",
-                    "", _markdown(risk["rationale"]),
-                ])
             lines.extend([
                 "",
-                "| 종목 | GPT 결정·목표 | 체결 | 근거 | 다음 달 종가 수익률 |",
+                "| 종목 | GPT 결정·목표 | 체결 | 근거 | 다음 평가일 종가 수익률 |",
                 "|---|---|---|---|---:|",
             ])
             fills_by_id: dict[str, list[dict]] = {}
@@ -274,7 +269,7 @@ def render_monthly_report(result: dict) -> str:
                 )
             for entity, trades in fills_by_id.items():
                 for fill in trades:
-                    lines.append(f"| {_markdown(names.get(entity, entity))} | 자동 비중 조정 | {fill['action']} {fill['quantity']:,}주 | 30% 상한 | — |")
+                    lines.append(f"| {_markdown(names.get(entity, entity))} | 자동 비중 조정 | {fill['action']} {fill['quantity']:,}주 | 종목 상한 | — |")
             if not agent["actions"] and not agent["fills"]:
                 lines.append("| — | 수량 유지 | — | — | — |")
             if agent["adjustments"]:
@@ -295,42 +290,45 @@ def _atomic_text(path: Path, payload: str) -> None:
     staged.replace(path)
 
 
-def write_trade_csvs(result: dict, out_dir: Path, prefix: str) -> dict[str, Path]:
-    """Generate Excel-friendly (UTF-8 BOM) date x stock trade quantity CSVs for each strategy."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+def trade_csv_bytes(result: dict, arm: str) -> bytes:
+    if arm not in GPT_ARMS:
+        raise ValueError("지원하지 않는 전략입니다.")
     tl = result["timeline"][:-1]
-    arms = tuple(tl[0]["agents"]) if tl else GPT_ARMS
     names = result["company_names"]
     traded_ids: list[str] = []
     for step in tl:
-        for arm in arms:
-            for fl in step["agents"][arm]["fills"]:
+        for strategy in GPT_ARMS:
+            for fl in step["agents"][strategy]["fills"]:
                 if fl["entity_id"] not in traded_ids:
                     traded_ids.append(fl["entity_id"])
     traded_names = [names.get(e, e) for e in traded_ids]
     final_date = result.get("final_valuation_date", "")[-5:]
-    paths: dict[str, Path] = {}
-    for arm in arms:
-        path = out_dir / f"{prefix}_{arm}_trades.csv"
-        with path.open("w", encoding="utf-8-sig", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["체결일", *traded_names, "거래후_현금(원)", "거래후_총자산(원)"])
-            for step in tl:
-                qty_map = {e: 0 for e in traded_ids}
-                for fl in step["agents"][arm]["fills"]:
-                    sign = 1 if fl["action"] == "BUY" else -1
-                    qty_map[fl["entity_id"]] += sign * int(fl["quantity"])
-                pa = step["agents"][arm].get("portfolio_after_trade") or step["agents"][arm].get("portfolio") or {}
-                w.writerow([
-                    step["execution_date"],
-                    *[qty_map[e] for e in traded_ids],
-                    round(pa.get("cash_krw", 0.0)),
-                    round(pa.get("asset_krw", 0.0)),
-                ])
-            last_pa = (tl[-1]["agents"][arm].get("portfolio_after_trade") or tl[-1]["agents"][arm].get("portfolio") or {}) if tl else {}
-            final_pos = {p["entity_id"]: p["quantity"] for p in last_pa.get("positions", [])}
-            final_nav = round(result["timeline"][-1]["asset_krw"][arm])
-            final_cash = round(last_pa.get("cash_krw", 0.0))
-            w.writerow([f"최종보유({final_date})", *[final_pos.get(e, 0) for e in traded_ids], final_cash, final_nav])
-        paths[arm] = path
+    f = io.StringIO()
+    w = csv.writer(f)
+    w.writerow(["체결일", *traded_names, "거래후_현금(원)", "거래후_총자산(원)"])
+    for step in tl:
+        qty_map = {e: 0 for e in traded_ids}
+        for fl in step["agents"][arm]["fills"]:
+            sign = 1 if fl["action"] == "BUY" else -1
+            qty_map[fl["entity_id"]] += sign * int(fl["quantity"])
+        pa = step["agents"][arm].get("portfolio_after_trade") or {}
+        w.writerow([
+            step["execution_date"],
+            *[qty_map[e] for e in traded_ids],
+            round(pa.get("cash_krw", 0.0)),
+            round(pa.get("asset_krw", 0.0)),
+        ])
+    last_pa = (tl[-1]["agents"][arm].get("portfolio_after_trade") or {}) if tl else {}
+    final_pos = {p["entity_id"]: p["quantity"] for p in last_pa.get("positions", [])}
+    final_nav = round(result["timeline"][-1]["asset_krw"][arm])
+    final_cash = round(last_pa.get("cash_krw", 0.0))
+    w.writerow([f"최종보유({final_date})", *[final_pos.get(e, 0) for e in traded_ids], final_cash, final_nav])
+    return f.getvalue().encode("utf-8-sig")
+
+
+def write_trade_csvs(result: dict, out_dir: Path, prefix: str) -> dict[str, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = {arm: out_dir / f"{prefix}_{arm}_trades.csv" for arm in GPT_ARMS}
+    for arm, path in paths.items():
+        path.write_bytes(trade_csv_bytes(result, arm))
     return paths
