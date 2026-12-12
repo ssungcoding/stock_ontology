@@ -154,7 +154,7 @@ def main() -> None:
     sub.add_parser("init-env", help="PERSON_HMAC_SALT 자동 생성 및 필수 키 점검")
     sub.add_parser("doctor", help="환경·패키지·DB·API 준비 상태 종합 진단")
     sub.add_parser("demo-e2e", help="단건 연쇄 회생 E2E 데모")
-    sub.add_parser("eval-all", help="포트폴리오 정량 평가 3종 + 백테스트 리포트 생성")
+    sub.add_parser("eval-all", help="개체 연결 및 팩트체크 품질 점검과 백테스트 요약")
 
     p_bf = sub.add_parser("backfill", help="5개년 수집·정제·그래프·백테스트 일괄 실행")
     p_bf.add_argument("--mode", choices=["auto", "live", "fixture"], default="auto")
@@ -190,6 +190,31 @@ def main() -> None:
     p_cfg = sub.add_parser("simulate-config", help="YAML 설정 파일 기반 기간·빈도·유니버스 자유 시뮬레이션")
     p_cfg.add_argument("--config", default="config/simulation.yaml", help="시뮬레이션 설정 YAML 경로")
     p_cfg.add_argument("--mock", action="store_true", help="API 없이 체결·누수·리포트 사전 검증")
+    p_fi = sub.add_parser("forward-init", help="전진 검증(Forward Validation) 프로토콜·종목·규칙 사전 고정")
+    p_fi.add_argument("--dir", required=True, help="전진 검증 저장 폴더 경로")
+    p_fi.add_argument("--universe", default="config/universe_kospi50.yaml")
+    p_fi.add_argument("--start-date", required=True, help="시작 결정일 YYYY-MM-DD (오늘 이후)")
+    p_fi.add_argument("--end-date", required=True, help="최종 평가일 YYYY-MM-DD")
+    p_fi.add_argument("--rebalance-days", default="1,11,21")
+    p_fi.add_argument("--capital", type=int, default=50_000_000)
+    p_fi.add_argument("--cap-pct", type=float, default=20.0)
+    p_fi.add_argument("--fee-pct", type=float, default=0.25)
+    p_fi.add_argument("--cutoff-kst", default="08:50", help="결정 마감 KST 시각 HH:MM (09:00 이전)")
+    p_fi.add_argument("--mock", action="store_true", help="모의 점검(mock) 모드로 고정")
+    p_fi.add_argument("--no-signal-gate", action="store_true", help="사전 검증 관계 신호 필터 비활성화")
+    p_fd = sub.add_parser("forward-decide", help="전진 검증 다음 회차 두 GPT 판단을 KST 장 개시 전 해시 체인으로 봉인")
+    p_fd.add_argument("--dir", required=True)
+    p_fs = sub.add_parser("forward-settle", help="봉인된 전진 검증 판단을 실제 체결 종가로 정산")
+    p_fs.add_argument("--dir", required=True)
+    p_vs = sub.add_parser("validate-signals", help="시장 국면(BULL/BEAR)별 관계 신호의 비용 차감 후 재현성 독립 검증")
+    p_vs.add_argument("--universe", default="config/universe_kospi50.yaml")
+    p_vs.add_argument("--fee-pct", type=float, default=0.25)
+    p_vs.add_argument("--output-json", default="data/regime_signal_validation.json")
+    p_vs.add_argument("--output-md", default="reports/regime_signal_validation.md")
+    p_rt = sub.add_parser("rebuild-tenures", help="OpenDART 원공시(exctvSttus)를 재수집해 임원 이력(gold_tenures)만 복구")
+    p_rt.add_argument("--universe", default="config/universe_kospi50.yaml")
+    p_rt.add_argument("--start-year", type=int, default=2021)
+    p_rt.add_argument("--end-year", type=int, default=2026)
     p_rec = sub.add_parser("recommend", help="2단계(Base Top-10 → Ontology 그래프 리랭킹) 실전 종목 추천 브리프 생성")
     p_rec.add_argument("--as-of", default="", help="기준일 YYYY-MM-DD (비우면 저장된 최신 거래일)")
     p_rec.add_argument("--universe", default="config/universe_kospi50.yaml", help="대상 유니버스 YAML 경로")
@@ -283,10 +308,9 @@ def main() -> None:
 
         settings = load_settings(persist_salt=False)
         result = run_config_simulation(settings, Path(args.config), mock=args.mock)
-        u_cnt = result["universe_count"]
-        labels = {**ARMS, "equal_weight": f"{u_cnt}종목 균등 보유"}
+        print("탐색용 과거 재평가입니다. 현재 웹 검색과 사후 선정 종목으로 인한 편향이 있습니다.")
         for arm, row in result["comparison"].items():
-            print(f"{labels[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
+            print(f"{ARMS[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
         print(f"리포트: {result['report']}")
         print(f"상세 로그: {result['detail']}")
         for arm, p in (result.get("csv_paths") or {}).items():
@@ -317,13 +341,164 @@ def main() -> None:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(md, encoding="utf-8")
             print(f"브리프 저장 완료: {out_p}")
+    elif args.command == "forward-init":
+        from decimal import Decimal
+        from pathlib import Path
+        from src.strategy.forward_eval import init_forward_experiment
+        from src.strategy.market_data import load_monthly_data
+        from src.strategy.screener import load_universe_ids
+
+        settings = load_settings(persist_salt=False)
+        start_dt = date.fromisoformat(args.start_date)
+        end_dt = date.fromisoformat(args.end_date)
+        days = [int(x.strip()) for x in args.rebalance_days.split(",") if x.strip()]
+        data = None
+        if not args.no_signal_gate:
+            uni_ids = load_universe_ids(args.universe)
+            data = load_monthly_data(settings.data_dir, start_dt - timedelta(days=1), universe_entity_ids=uni_ids)
+        manifest = init_forward_experiment(
+            Path(args.dir),
+            universe_file=Path(args.universe),
+            start_date=start_dt,
+            end_date=end_dt,
+            rebalance_days=days,
+            initial_cash_krw=Decimal(str(args.capital)),
+            position_cap_pct=Decimal(str(args.cap_pct)),
+            fee_per_side_pct=Decimal(str(args.fee_pct)),
+            model=settings.openai_model,
+            mode="mock" if args.mock else "live",
+            decision_cutoff_kst=args.cutoff_kst,
+            data=data,
+            require_verified_signals=not args.no_signal_gate,
+        )
+        print(f"전진 검증 고정 완료: {args.dir} (mode={manifest['mode']}, cutoff={manifest['decision_cutoff_kst']} KST, hash={manifest['protocol_hash'][:16]}...)")
+        print(f"사전 검증 통과 신호(전체): {manifest['verified_signal_families']}")
+        print(f"사전 검증 통과 신호(국면별): {manifest['regime_verified_signal_families']}")
+    elif args.command == "forward-decide":
+        import json
+        from pathlib import Path
+        from src.strategy.forward_eval import record_forward_decision
+        from src.strategy.market_data import load_monthly_data
+
+        settings = load_settings(persist_salt=False)
+        exp_dir = Path(args.dir)
+        manifest = json.loads((exp_dir / "manifest.json").read_text(encoding="utf-8"))
+        uni_ids = [r["entity_id"] for r in manifest["universe"]]
+        first_due = date.fromisoformat(manifest["decision_dates"][0])
+        data = load_monthly_data(settings.data_dir, first_due - timedelta(days=1), universe_entity_ids=uni_ids)
+        rec = record_forward_decision(exp_dir, data, settings=settings)
+        print(f"결정 봉인 완료: {rec['decision_date']} ({rec['recorded_at_kst']}, mode={rec['mode']}, hash={rec['record_hash'][:16]}...)")
+    elif args.command == "forward-settle":
+        import json
+        from pathlib import Path
+        from src.strategy.forward_eval import settle_forward_experiment
+        from src.strategy.market_data import load_monthly_data
+        from src.strategy.reporting import ARMS
+
+        settings = load_settings(persist_salt=False)
+        exp_dir = Path(args.dir)
+        manifest = json.loads((exp_dir / "manifest.json").read_text(encoding="utf-8"))
+        uni_ids = [r["entity_id"] for r in manifest["universe"]]
+        first_due = date.fromisoformat(manifest["decision_dates"][0])
+        data = load_monthly_data(settings.data_dir, first_due - timedelta(days=1), universe_entity_ids=uni_ids)
+        summary = settle_forward_experiment(exp_dir, data)
+        print(f"전진 정산 완료 [{summary['mode'].upper()}]: {summary['settled_decisions']}/{summary['scheduled_decisions']}회 (최신 평가일 {summary['latest_valuation_date']})")
+        for arm, row in summary["comparison"].items():
+            print(f"  {ARMS[arm]}: {row['final_krw']:,.0f}원 ({row['return_pct']:+.2f}%, MDD {row['mdd_pct']:.2f}%)")
+    elif args.command == "validate-signals":
+        import json
+        from pathlib import Path
+        from src.strategy.market_data import load_monthly_data
+        from src.strategy.reporting import _atomic_text
+        from src.strategy.screener import load_universe_ids
+        from src.strategy.signal_gate import evaluate_regime_validation
+
+        settings = load_settings(persist_salt=False)
+        uni_ids = load_universe_ids(args.universe)
+        data = load_monthly_data(settings.data_dir, date(2026, 5, 31), universe_entity_ids=uni_ids)
+        res = evaluate_regime_validation(data, fee_per_side_pct=args.fee_pct)
+        out_json = Path(args.output_json)
+        _atomic_text(out_json, json.dumps(res, ensure_ascii=False, indent=2) + "\n")
+
+        lines = [
+            "# 시장 국면별(BULL/BEAR) 온톨로지 관계 신호 유효성 검증",
+            "",
+            f"- 국면 기준: `{res['regime_definition']}` (Point-in-Time, 미래 누수 차단)",
+            f"- 편도 비용: `{res['fee_per_side_pct']:.2f}%` (왕복 `{res['fee_per_side_pct'] * 2:.2f}%` 차감) · 최소 독립 사건 수: `{res['min_events']}건`",
+            f"- 검증 기간: P1 `{res['periods']['P1']['range'][0]}~{res['periods']['P1']['range'][1]}` · P2 `{res['periods']['P2']['range'][0]}~{res['periods']['P2']['range'][1]}` · Holdout `{res['periods']['HOLDOUT']['range'][0]}~{res['periods']['HOLDOUT']['range'][1]}`",
+            "",
+            "## 최종 재현성 요약",
+            "",
+            f"- 사전 2기간(P1·P2) 통과 신호: **BULL `{res['preperiod_selected_by_regime']['BULL']}`** · **BEAR `{res['preperiod_selected_by_regime']['BEAR']}`**",
+            f"- 별도 검증(Holdout) 재현 통과 신호: **BULL `{res['holdout_replicated_by_regime']['BULL']}`** · **BEAR `{res['holdout_replicated_by_regime']['BEAR']}`**",
+            "",
+        ]
+        for reg in ("BULL", "BEAR"):
+            lines.extend([
+                f"## {reg} 국면 상세 (독립 사건 5건 이상 또는 사전 통과 후보)",
+                "",
+                "| 신호 유형 | P1 사건/평균/중앙값 | P2 사건/평균/중앙값 | Holdout 사건/평균/중앙값 | Holdout 재현 |",
+                "|---|---:|---:|---:|---|",
+            ])
+            all_fams = sorted({
+                fam
+                for p in ("P1", "P2", "HOLDOUT")
+                for fam in res["periods"][p][reg]["families"]
+            })
+            def _fmt(period_name: str, fam: str) -> str:
+                row = res["periods"][period_name][reg]["families"].get(fam)
+                if not row:
+                    return "—"
+                return f"{row['events']}건 / {row['mean_pct']:+.2f}% / {row['median_pct']:+.2f}%"
+            for fam in all_fams:
+                counts = [
+                    (res["periods"][p][reg]["families"].get(fam) or {}).get("events", 0)
+                    for p in ("P1", "P2", "HOLDOUT")
+                ]
+                if max(counts) < 5 and fam not in res["preperiod_selected_by_regime"][reg]:
+                    continue
+                rep = "✅ 재현" if fam in res["holdout_replicated_by_regime"][reg] else (
+                    "❌ 미재현(사전통과)" if fam in res["preperiod_selected_by_regime"][reg] else "—"
+                )
+                lines.append(f"| `{fam}` | {_fmt('P1', fam)} | {_fmt('P2', fam)} | {_fmt('HOLDOUT', fam)} | {rep} |")
+            lines.append("")
+        out_md = Path(args.output_md)
+        _atomic_text(out_md, "\n".join(lines))
+        print(f"국면별 신호 검증 완료: {out_md} / {out_json}")
+        print(f"  사전 통과: {res['preperiod_selected_by_regime']}")
+        print(f"  Holdout 재현: {res['holdout_replicated_by_regime']}")
+    elif args.command == "rebuild-tenures":
+        from src.core.repository import LocalFileRepository
+        from src.ingestion.opendart import OpenDartClient
+        from src.lake.parsers.disclosures import parse_executives
+        from src.lake.silver_to_gold import apply_pit_executive_revisions
+        from src.strategy.screener import load_universe_ids
+
+        settings = load_settings(persist_salt=True)
+        dart = OpenDartClient(settings.opendart_api_key)
+        uni_ids = load_universe_ids(args.universe)
+        raw_exctv = []
+        cur_year = date.today().year
+        for cc in uni_ids:
+            for yr in range(args.start_year, min(args.end_year, cur_year) + 1):
+                codes = ("11011", "11014", "11012") if yr == cur_year else ("11011",)
+                for rc in codes:
+                    rows = dart.fetch_periodic("exctvSttus.json", cc, str(yr), rc)
+                    if rows:
+                        raw_exctv.extend([{**r, "corp_code": r.get("corp_code") or cc} for r in rows])
+                        break
+        persons, raw_tenures = parse_executives(raw_exctv, "", settings.person_hmac_salt)
+        tenures = apply_pit_executive_revisions(raw_tenures)
+        repo = LocalFileRepository(settings.data_dir / "state")
+        repo._write_json("gold_persons.json", [p.model_dump(mode="json") for p in persons])
+        repo._write_json("gold_tenures.json", [t.model_dump(mode="json") for t in tenures])
+        print(f"임원 이력 재구축 완료: persons={len(persons)}, tenures={len(tenures)} (gold_holdings.json 미변경)")
     elif args.command == "eval-all":
         from eval.run_all_evals import run_all_and_write_report
 
         summary = run_all_and_write_report()
         print("=== EVAL ALL DONE ===")
         print(f"  - ER F1 (300 pairs): {summary['er']['f1']:.4f}")
-        print(f"  - Ontology Ablation (60 Qs): {summary['ontology']}")
         print(f"  - Factcheck Leak Rate OFF vs ON (200 cases): {summary['factcheck']['off_leak_rate_pct']:.1f}% -> {summary['factcheck']['on_leak_rate_pct']:.1f}%")
         print(f"  - Report: {summary['report_path']}")
 
