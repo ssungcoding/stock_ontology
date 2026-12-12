@@ -33,9 +33,16 @@ class EquityHoldingNode(BaseModel):
     stake_pct: float = Field(ge=0.0, le=100.0)
     relation_type: str = Field(min_length=1)
     rcept_no: str = Field(pattern=r"^\d{14}$")
-    match_stage: Literal["EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK"]
+    match_stage: Literal["OFFICIAL_ID", "EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK"]
     valid_from: date
     valid_to: date | None = None
+    control_status: Literal["CONFIRMED_CONTROL", "EQUITY_ONLY"] | None = None
+    control_evidence: str | None = None
+    investment_purpose: str | None = None
+    stock_kind: str | None = None
+    book_value_krw: int | None = None
+    investee_total_assets_krw: int | None = None
+    investee_net_income_krw: int | None = None
 
     @model_validator(mode="after")
     def _check_dates(self) -> "EquityHoldingNode":
@@ -91,7 +98,7 @@ class CreditContractNode(BaseModel):
     filing_corp_id: str = Field(min_length=1)  # 실제 공시 제출 법인(자회사 주요경영사항 감사)
     is_amendment: bool = False
     amended_orig_date: date | None = None
-    match_stage: Literal["EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK", "DISCLOSED_NAME"]
+    match_stage: Literal["OFFICIAL_ID", "EXACT", "NORMALIZED", "CROSS_ALIAS", "MANUAL_REVIEW", "UNLISTED_FALLBACK", "DISCLOSED_NAME"]
     parse_status: Literal["OK", "NEEDS_REVIEW"] = "OK"
 
     @model_validator(mode="after")
@@ -120,7 +127,7 @@ class SupplyContractNode(BaseModel):
     buyer: EntityNode
     item: str = ""
     amount_krw: int | None = Field(default=None, ge=0)
-    match_stage: Literal["EXACT", "NORMALIZED", "CROSS_ALIAS", "DISCLOSED_NAME"]
+    match_stage: Literal["OFFICIAL_ID", "EXACT", "NORMALIZED", "CROSS_ALIAS", "DISCLOSED_NAME"]
     valid_from: date
     valid_to: date | None = None
     disclosed_from: date

@@ -103,11 +103,12 @@ def validate_and_repair_cypher(
 def build_multihop_exposure_cypher(max_hops: int = 3) -> str:
     """Standard read-only Point-in-Time Cypher matching ontology/schema.yaml."""
     return (
-        "MATCH (src {entity_id: $source_entity_id})"
+        "MATCH path = (src {entity_id: $source_entity_id})"
         f"-[:HOLDS_EQUITY|TARGETS_ENTITY*1..{max_hops * 2}]-(dst:Company) "
         "WHERE dst.entity_id <> $source_entity_id "
         "AND ALL(n IN nodes(path) WHERE NOT n:EquityHolding OR "
-        "(n.stake_pct >= $min_stake_pct AND n.valid_from <= date($as_of_date) "
+        "(n.match_stage <> 'MANUAL_REVIEW' AND n.stake_pct >= $min_stake_pct "
+        "AND n.valid_from <= date($as_of_date) "
         "AND (n.valid_to IS NULL OR n.valid_to >= date($as_of_date)))) "
         "RETURN DISTINCT dst.entity_id AS target_entity_id, dst.entity_name AS target_name"
     )

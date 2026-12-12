@@ -12,6 +12,8 @@ class ErPair:
     expected_id: str | None  # None이면 UnlistedEntity로 분류되어야 정답
     stratum: str
     reporting_corp_code: str | None = None
+    jurir_no: str | None = None
+    bizr_no: str | None = None
 
 
 def build_stratified_300_pairs() -> tuple[list[dict[str, str]], set[tuple[str, str]], list[ErPair]]:
@@ -22,7 +24,13 @@ def build_stratified_300_pairs() -> tuple[list[dict[str, str]], set[tuple[str, s
         "송도물류", "판교소프트", "여수석유", "포항철강", "울산조선",
     ]
     corp_master = [
-        {"corp_code": f"{200000 + i:08d}", "corp_name": name, "stock_code": f"{200000 + i:06d}"}
+        {
+            "corp_code": f"{200000 + i:08d}",
+            "corp_name": name,
+            "stock_code": f"{200000 + i:06d}",
+            "jurir_no": f"110111{1000000 + i:07d}",
+            "bizr_no": f"10181{10000 + i:05d}",
+        }
         for i, name in enumerate(base_names, start=1)
     ]
     cross_pairs: set[tuple[str, str]] = {
@@ -85,11 +93,22 @@ def run_er_benchmark() -> dict[str, Any]:
 
     tp = fp = fn = tn = 0
     by_stratum: dict[str, dict[str, int]] = {}
+    hard_pos_total = 0
+    hard_pos_review_hits = 0
 
     for p in pairs:
-        res = linker.link(p.raw_name, reporting_corp_code=p.reporting_corp_code)
+        res = linker.link(
+            p.raw_name,
+            reporting_corp_code=p.reporting_corp_code,
+            jurir_no=p.jurir_no,
+            bizr_no=p.bizr_no,
+        )
         stat = by_stratum.setdefault(p.stratum, {"total": 0, "correct": 0})
         stat["total"] += 1
+        if p.stratum == "HARD_POSITIVE":
+            hard_pos_total += 1
+            if res.match_stage == "MANUAL_REVIEW" and res.review_candidate_id == p.expected_id:
+                hard_pos_review_hits += 1
 
         if p.expected_id is not None:
             if res.entity_type == "Company" and res.matched_id == p.expected_id:
@@ -103,6 +122,28 @@ def run_er_benchmark() -> dict[str, Any]:
                 stat["correct"] += 1
             else:
                 fp += 1
+
+    # 공식 법인 식별번호(법인등록번호·사업자등록번호) 대조 검증:
+    # 1) 유사/오타 사명 30건에 공식 식별번호 제공 시 100% OFFICIAL_ID 확정
+    # 2) 동일 사명(동명이인 법인) 15건에 다른 법인등록번호 제공 시 100% 오병합 차단
+    id_pos_ok = 0
+    id_pos_total = 0
+    for idx in range(2):
+        for c in corp_master:
+            typo = f"{c['corp_name']}코" if idx == 0 else f"{c['corp_name']}S"
+            res = linker.link(
+                typo,
+                jurir_no=c["jurir_no"] if idx == 0 else None,
+                bizr_no=c["bizr_no"] if idx == 1 else None,
+            )
+            id_pos_total += 1
+            if res.match_stage == "OFFICIAL_ID" and res.matched_id == c["corp_code"]:
+                id_pos_ok += 1
+    homonym_blocked = 0
+    for i, c in enumerate(corp_master, start=1):
+        res = linker.link(c["corp_name"], jurir_no=f"999999{9000000 + i:07d}")
+        if res.entity_type == "UnlistedEntity":
+            homonym_blocked += 1
 
     precision = tp / (tp + fp) if (tp + fp) else 0.0
     recall = tp / (tp + fn) if (tp + fn) else 0.0
@@ -119,6 +160,13 @@ def run_er_benchmark() -> dict[str, Any]:
         "recall": round(recall, 4),
         "f1": round(f1, 4),
         "unlisted_separation_acc": round(unlisted_acc, 4),
+        "hard_positive_review_candidate_recall": round(hard_pos_review_hits / hard_pos_total, 4) if hard_pos_total else 0.0,
+        "official_id_eval": {
+            "typo_with_official_id_acc": round(id_pos_ok / id_pos_total, 4) if id_pos_total else 0.0,
+            "typo_with_official_id_total": id_pos_total,
+            "homonym_conflict_block_acc": round(homonym_blocked / len(corp_master), 4) if corp_master else 0.0,
+            "homonym_conflict_total": len(corp_master),
+        },
         "by_stratum": {
             k: round(v["correct"] / v["total"], 4) for k, v in by_stratum.items()
         },

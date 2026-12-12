@@ -61,7 +61,7 @@ def classify_report_nm(report_nm: str) -> tuple[str | None, bool]:
     is_correction = "[기재정정]" in report_nm or "[첨부정정]" in report_nm
     cleaned = report_nm.replace(" ", "")
     # 공급계약 해지·철회 공시가 호재(MAJOR_CONTRACT)로 오분류되지 않도록 방어
-    if "해지" in cleaned or "철회" in cleaned:
+    if any(token in cleaned for token in ("해지", "철회", "해제", "취소")):
         return None, is_correction
     for keyword, code in REPORT_EVENT_RULES:
         if keyword.replace(" ", "") in cleaned:

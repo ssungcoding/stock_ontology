@@ -186,19 +186,19 @@ def run_daily_batch(
     auto_approve_for_sim: bool = False,
 ) -> dict[str, Any]:
     """평일 장 마감 후 1회 무인 배치: HITL 수거 → 증분 수집 → 종가 정산 → 6노드 에이전트 경보."""
-    base_data = data_dir or settings.data_dir
-    base_reports = reports_dir or (PROJECT_ROOT / "reports")
-    local_repo = LocalFileRepository(base_data / "state")
-
-    entities, persons, holdings, tenures, events, gold_prices, bench_df = local_repo.load_gold()
-    semantic_stats, active_events = local_repo.load_semantic_stats()
-    alerts, pending, decisions, positions, snapshots = local_repo.load_ops_bundle()
-
     resolved_mode = mode
     if mode == "auto":
         resolved_mode = (
             "live" if (settings.opendart_api_key and settings.data_go_kr_api_key) else "fixture"
         )
+
+    base_data = data_dir or (settings.data_dir / "fixture" if resolved_mode == "fixture" else settings.data_dir)
+    base_reports = reports_dir or (base_data / "reports" if resolved_mode == "fixture" else PROJECT_ROOT / "reports")
+    local_repo = LocalFileRepository(base_data / "state")
+
+    entities, persons, holdings, tenures, events, gold_prices, bench_df = local_repo.load_gold()
+    semantic_stats, active_events = local_repo.load_semantic_stats()
+    alerts, pending, decisions, positions, snapshots = local_repo.load_ops_bundle()
 
     stock_to_entity = {
         str(e.stock_code).zfill(6): e.entity_id for e in entities if e.stock_code
@@ -246,13 +246,13 @@ def run_daily_batch(
             today_map[str(r.entity_id)] = (float(r.adj_close), bool(r.is_tradable))
 
     hitl = HitlQueue(
-        mode=settings.hitl_mode,
+        mode=settings.hitl_mode if resolved_mode == "live" else "cli",
         bot_token=settings.telegram_bot_token,
         chat_id=settings.telegram_chat_id,
     )
     hitl.pending = pending
     hitl.decisions = decisions
-    if settings.hitl_mode == "telegram" and settings.telegram_bot_token:
+    if hitl.mode == "telegram" and settings.telegram_bot_token:
         hitl.poll_telegram_updates()
     hitl.expire_stale_signals(now_utc=datetime.combine(target_date, datetime.max.time(), tzinfo=timezone.utc))
 
@@ -328,7 +328,7 @@ def run_daily_batch(
     local_repo.save_gold(entities, persons, holdings, tenures, events, gold_prices, bench_df)
     local_repo.save_ops_bundle(alerts, hitl.pending, hitl.decisions, trader.positions, trader.snapshots)
 
-    pg_repo = try_postgres_repo(settings)
+    pg_repo = try_postgres_repo(settings) if resolved_mode == "live" else None
     if pg_repo is not None:
         pg_repo.save_ops_state(new_alerts, list(hitl.decisions.values()), trader.positions, snap)
 

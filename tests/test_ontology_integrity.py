@@ -32,7 +32,7 @@ def test_old_order_amendment_is_a_delta_and_never_a_fresh_order() -> None:
     quote = Quote(as_of, Decimal(100), Decimal(100), True)
     data = MonthlyData(universe=("a",), quotes={"a": [quote]}, index={as_of: Decimal(1000)},
                        company_names={"a": "테스트"}, supply_orders=build_supply_orders([first, amendment]))
-    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=.25)
+    payload = build_decision_input(data, as_of)
     summary = payload["ontology"]["company_summaries"][0]
     assert "recent_3m_supply_orders" not in summary
     assert summary["recent_3m_supply_revisions"]["net_change_eok"] == 200
@@ -232,7 +232,7 @@ def test_monthly_payload_includes_names_2hop_linked_events_industry_orders_and_p
     )
 
     payload = build_decision_input(
-        data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=0.25, include_financials=True,
+        data, as_of, include_financials=True,
     )
     # 1) Benchmark context & PIT valuation (mcap = 110,000 * 1e8 = 11조 = 110,000억, PER = 10.0, PBR = 2.0)
     assert payload["benchmark_context"]["kospi_return_1m_pct"] == 4.0

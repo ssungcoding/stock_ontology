@@ -60,12 +60,16 @@ def apply_pit_executive_revisions(
         if not present_idx:
             continue
 
-        # 연속 보고서에 계속 등장한 재임 기간을 하나의 구간으로 묶고, 다음 보고서에서 빠지면 그 전일로 종료
+        # 같은 역할과 등기 상태가 연속된 기간만 병합한다. 직책 변경은 새 공시일부터 적용한다.
         spell_start = present_idx[0]
         spell_end = present_idx[0]
         spells: list[tuple[int, int]] = []
         for idx in present_idx[1:]:
-            if idx == spell_end + 1:
+            prev = date_map[comp_dts[spell_end]]
+            current = date_map[comp_dts[idx]]
+            if (idx == spell_end + 1 and prev.role_title == current.role_title
+                    and prev.is_registered == current.is_registered
+                    and (prev.valid_to is None or prev.valid_to >= current.valid_from - timedelta(days=1))):
                 spell_end = idx
             else:
                 spells.append((spell_start, spell_end))
@@ -80,14 +84,7 @@ def apply_pit_executive_revisions(
                 closed_end = comp_dts[e_idx + 1] - timedelta(days=1)
                 if valid_to is None or valid_to > closed_end:
                     valid_to = max(first_edge.valid_from, closed_end)
-            resolved.append(
-                first_edge.model_copy(
-                    update={
-                        "role_title": last_edge.role_title or first_edge.role_title,
-                        "valid_to": valid_to,
-                    }
-                )
-            )
+            resolved.append(first_edge.model_copy(update={"valid_to": valid_to}))
     return resolved
 
 

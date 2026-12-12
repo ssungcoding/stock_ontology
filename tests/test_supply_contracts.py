@@ -4,7 +4,8 @@ from fastapi.testclient import TestClient
 
 from src.core.repository import LocalFileRepository
 from src.lake.parsers.supply import SupplyParties, build_supply_contracts, parse_supply_filing
-from src.web import app as dashboard
+from src.web import state
+from src.web.app import app
 
 
 def _parties() -> SupplyParties:
@@ -84,10 +85,9 @@ def test_supply_graph_contains_directed_edge_and_original_evidence(tmp_path, mon
     masked = _filing(_xml("글로벌 고객사"), "20250103000001")
     repo = LocalFileRepository(tmp_path)
     repo.save_supply_contracts(build_supply_contracts([known, masked]))
-    monkeypatch.setattr(dashboard.state, "_state_dir", lambda: tmp_path)
-    monkeypatch.setattr(dashboard.state, "_seed_simulation_if_needed", lambda **kw: None)
+    monkeypatch.setattr(state, "_state_dir", lambda: tmp_path)
 
-    with TestClient(dashboard.app) as client:
+    with TestClient(app) as client:
         assert 'data-edge-filter="SUPPLY"' in client.get("/").text
         for focus in ("00000001", "00000002"):
             params = {"entity_id": focus, "as_of_date": "2025-01-04"}

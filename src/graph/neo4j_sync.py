@@ -18,6 +18,7 @@ from ontology.validator import (
 )
 
 MATCH_RANK = {
+    "OFFICIAL_ID": 5,
     "EXACT": 4,
     "NORMALIZED": 3,
     "CROSS_ALIAS": 2,
@@ -46,7 +47,7 @@ def _is_active(valid_from: date, valid_to: date | None, as_of: date) -> bool:
 
 def is_contract_active(c: CreditContractNode, as_of: date, require_verified: bool = True) -> bool:
     """이중시점 필터: 기준일에 시장에 이미 공시됐고(disclosed) 계약 효력도 유효한(valid) 확정 계약만 True."""
-    if require_verified and c.parse_status != "OK":
+    if c.match_stage == "MANUAL_REVIEW" or (require_verified and c.parse_status != "OK"):
         return False
     return _is_active(c.disclosed_from, c.disclosed_to, as_of) and _is_active(
         c.valid_from, c.valid_to, as_of
@@ -171,7 +172,8 @@ class InMemoryGraphStore:
                 edge_map[(u, v)] = (v, lbl, stake, (rcept,), stage, vf)
 
         for h in self.holdings.values():
-            if h.stake_pct < min_stake_pct or not _is_active(h.valid_from, h.valid_to, as_of_date):
+            if (h.match_stage == "MANUAL_REVIEW" or h.stake_pct < min_stake_pct
+                    or not _is_active(h.valid_from, h.valid_to, as_of_date)):
                 continue
             _put_edge(
                 h.holder_entity_id,

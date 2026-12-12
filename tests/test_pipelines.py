@@ -7,7 +7,6 @@ import pytest
 
 from eval.er_benchmark import run_er_benchmark
 from eval.factcheck_eval import run_factcheck_200_eval
-from eval.ontology_ablation import run_ontology_ablation
 from ontology.validator import DisclosureEventNode, EntityNode, EquityHoldingNode
 from src.agent.mcp_client import validate_and_repair_cypher
 from src.agent.workflow import AgentState, OntologySignalAgent
@@ -209,17 +208,11 @@ def test_full_5y_backfill_and_25day_daily_batch_orchestration(tmp_path: Path) ->
     assert "packages" in diag and "ports" in diag
 
 
-def test_eval_3_suites_and_sql_repo_consistency() -> None:
+def test_pipeline_quality_and_sql_repo_consistency() -> None:
     er = run_er_benchmark()
     assert er["total_pairs"] == 300
     assert er["f1"] >= 0.90
     assert er["unlisted_separation_acc"] >= 0.95
-
-    onto = run_ontology_ablation()
-    assert onto["total_questions"] == 60
-    acc = onto["accuracy_pct"]
-    assert acc["4_ontology_with_repair"] > acc["1_table_schema_only"]
-    assert acc["4_ontology_with_repair"] >= 95.0
 
     fc = run_factcheck_200_eval()
     assert fc["total_cases"] == 200

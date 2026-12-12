@@ -6,7 +6,8 @@ from src.core.repository import LocalFileRepository
 from src.graph.neo4j_sync import is_contract_active
 from src.lake.parsers.collateral import build_collateral_contracts, parse_collateral_filing
 from src.lake.parsers.supply import SupplyParties
-from src.web import app as dashboard
+from src.web import state
+from src.web.app import app
 
 
 def _parties() -> SupplyParties:
@@ -89,9 +90,8 @@ def test_collateral_revision_and_web_filter_use_as_of_date(tmp_path, monkeypatch
 
     repo = LocalFileRepository(tmp_path)
     repo.save_collateral_contracts(contracts)
-    monkeypatch.setattr(dashboard.state, "_state_dir", lambda: tmp_path)
-    monkeypatch.setattr(dashboard.state, "_seed_simulation_if_needed", lambda **kwargs: None)
-    with TestClient(dashboard.app) as client:
+    monkeypatch.setattr(state, "_state_dir", lambda: tmp_path)
+    with TestClient(app) as client:
         assert 'data-edge-filter="COLLATERAL"' in client.get("/").text
         for entity in ("00000001", "00000002"):
             res = client.get("/api/graph", params={"entity_id": entity, "as_of_date": "2025-04-02"})

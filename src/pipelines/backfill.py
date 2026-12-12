@@ -18,7 +18,11 @@ from src.core.repository import LocalFileRepository, try_postgres_repo
 from src.graph.neo4j_sync import InMemoryGraphStore, Neo4jGraphStore
 from src.ingestion.fsc_prices import FscPriceClient
 from src.ingestion.opendart import OpenDartClient, save_bronze_parquet
-from src.lake.entity_linking import EntityLinker
+from src.lake.entity_linking import (
+    EntityLinker,
+    build_cross_verified_pairs,
+    enrich_corp_master_with_overview,
+)
 from src.lake.parsers.disclosures import (
     parse_disclosure_list,
     parse_executives,
@@ -98,7 +102,7 @@ def run_backfill(
         )
     # 기본 경로에서 fixture 실행 시 실데이터 Bronze(data/bronze) 오염을 방지하기 위해 fixture 하위 디렉터리로 격리
     base_data = data_dir or (settings.data_dir / "fixture" if resolved_mode == "fixture" else settings.data_dir)
-    base_reports = reports_dir or (PROJECT_ROOT / "reports")
+    base_reports = reports_dir or (base_data / "reports" if resolved_mode == "fixture" else PROJECT_ROOT / "reports")
     cfg = _load_universe_config()
     if universe_path is not None:
         custom_uni = yaml.safe_load(universe_path.read_text(encoding="utf-8")) or {}
@@ -184,7 +188,14 @@ def run_backfill(
                     print(f"  진행률: {done_i}/{len(watch)}개사 완료", flush=True)
 
         # 1홉 연결 상장 계열사를 지분율 중요도 순으로 정렬해 최대 max_1hop_affiliates개 자동 확장
-        linker = EntityLinker(corp_master)
+        ov_path = base_data / "bronze" / "opendart" / "company_overview.parquet"
+        enriched_master = (
+            enrich_corp_master_with_overview(corp_master, pd.read_parquet(ov_path).to_dict("records"))
+            if ov_path.exists()
+            else corp_master
+        )
+        cross_pairs = build_cross_verified_pairs(raw_hyslr, raw_otrcpr, enriched_master)
+        linker = EntityLinker(enriched_master, cross_verified_pairs=cross_pairs)
         _, pre_h1, _ = parse_major_shareholders(raw_hyslr, linker)
         _, pre_h2, _ = parse_other_corp_investments(raw_otrcpr, "", linker)
         connected_stake: dict[str, float] = {}
@@ -318,7 +329,7 @@ def run_backfill(
     graph.sync_all(list(entities.values()), persons, holdings, tenures, events)
 
     neo4j_synced = False
-    if _tcp_open("127.0.0.1", 7687):
+    if resolved_mode == "live" and _tcp_open("127.0.0.1", 7687):
         try:
             neo = Neo4jGraphStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
             neo.sync_all(list(entities.values()), persons, holdings, tenures, events)
@@ -383,7 +394,7 @@ def run_backfill(
     )
 
     pg_synced = False
-    pg_repo = try_postgres_repo(settings)
+    pg_repo = try_postgres_repo(settings) if resolved_mode == "live" else None
     if pg_repo is not None:
         pg_repo.init_schemas()
         pg_repo.upsert_gold(list(entities.values()), persons, holdings, tenures, events, gold_prices, bench_df)

@@ -212,3 +212,17 @@ def test_codex_5_factcheck_blocks_hallucinated_rcept_and_stake_in_summary_text()
     assert ok is False
     assert any("20991231999999" in e for e in errs)
     assert any("99.9%" in e for e in errs)
+
+
+def test_later_executive_role_and_registration_do_not_rewrite_the_past():
+    previous = ExecutiveTenureEdge(
+        person_key="e" * 64, entity_id="A", rcept_no="20250331000001",
+        valid_from=date(2025, 3, 31), role_title="사외이사", is_registered=False,
+    )
+    current = previous.model_copy(update={
+        "valid_from": date(2026, 3, 31), "rcept_no": "20260331000002",
+        "role_title": "대표이사", "is_registered": True,
+    })
+    old, new = apply_pit_executive_revisions([current, previous])
+    assert old == previous.model_copy(update={"valid_to": date(2026, 3, 30)})
+    assert new == current

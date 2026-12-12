@@ -16,6 +16,23 @@ from src.ingestion.opendart import classify_report_nm
 from src.lake.entity_linking import EntityLinker, EntityMatchResult, make_person_key
 
 SUMMARY_NAMES = {"계", "합계", "소계", "총계", "기타", "소액주주", "-", ""}
+_CONTROL_PURPOSE_RE = re.compile(r"지배|경영권|자회사|종속회사|종속기업|물적분할")
+_NON_CONTROL_PURPOSE_RE = re.compile(r"비지배|단순투자|일반투자|간접지배")
+
+
+def classify_investment_control(purpose: str | None) -> tuple[str, str | None]:
+    """Confirm control ONLY when official disclosure purpose explicitly states control/subsidiary."""
+    cleaned = re.sub(r"\s+", " ", str(purpose or "")).strip()
+    if not cleaned or cleaned in ("-", "N/A", "None", "nan"):
+        return "EQUITY_ONLY", None
+    if _CONTROL_PURPOSE_RE.search(cleaned) and not _NON_CONTROL_PURPOSE_RE.search(cleaned):
+        return "CONFIRMED_CONTROL", f"invstmnt_purps:{cleaned[:40]}"
+    return "EQUITY_ONLY", None
+
+
+def _parse_optional_int(val: Any) -> int | None:
+    f = _parse_float(val)
+    return int(round(f)) if f is not None else None
 
 
 def _parse_float(val: Any) -> float | None:
@@ -129,6 +146,8 @@ def parse_major_shareholders(
                 entity_type="UnlistedEntity",
                 entity_name=match.entity_name,
             )
+        stock_kind_raw = str(row.get("stock_knd", "")).strip()
+        stock_kind = stock_kind_raw if stock_kind_raw and stock_kind_raw not in ("-", "N/A", "None") else None
         holdings.append(
             EquityHoldingNode(
                 holding_id=f"HYSLR-{rcept_no}-{idx}",
@@ -139,6 +158,8 @@ def parse_major_shareholders(
                 rcept_no=rcept_no,
                 match_stage=match.match_stage,
                 valid_from=disclosed,
+                control_status="EQUITY_ONLY",
+                stock_kind=stock_kind,
             )
         )
     return list(extra_entities.values()), holdings, match_logs
@@ -181,6 +202,9 @@ def parse_other_corp_investments(
                 entity_type="UnlistedEntity",
                 entity_name=match.entity_name,
             )
+        purpose_clean = re.sub(r"\s+", " ", str(row.get("invstmnt_purps") or "")).strip()
+        purpose = purpose_clean if purpose_clean and purpose_clean not in ("-", "N/A", "None") else None
+        control_status, control_evidence = classify_investment_control(purpose)
         holdings.append(
             EquityHoldingNode(
                 holding_id=f"OTRCPR-{rcept_no}-{idx}",
@@ -191,6 +215,12 @@ def parse_other_corp_investments(
                 rcept_no=rcept_no,
                 match_stage=match.match_stage,
                 valid_from=disclosed,
+                control_status=control_status,
+                control_evidence=control_evidence,
+                investment_purpose=purpose,
+                book_value_krw=_parse_optional_int(row.get("trmend_blce_acntbk_amount")),
+                investee_total_assets_krw=_parse_optional_int(row.get("recent_bsns_year_fnnr_sttus_tot_assets")),
+                investee_net_income_krw=_parse_optional_int(row.get("recent_bsns_year_fnnr_sttus_thstrm_ntpf")),
             )
         )
     return list(extra_entities.values()), holdings, match_logs

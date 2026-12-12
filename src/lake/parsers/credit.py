@@ -175,6 +175,8 @@ def parse_credit_contract_xml(
     provider_id = filing_corp_id
     counterparty_raw = ""
     counterparty_relation = None
+    counterparty_jurir_no: str | None = None
+    counterparty_bizr_no: str | None = None
     creditor_name: str | None = None
     amount_krw: int | None = None
     equity_ratio_pct: float | None = None
@@ -272,6 +274,16 @@ def parse_credit_contract_xml(
         }:
             counterparty_relation = cells[-1].strip() or None
             continue
+        if counterparty_raw and len(cells) >= 2 and "법인등록번호" in c0 and counterparty_jurir_no is None:
+            m_jn = re.search(r"\d{6}-?\d{7}", cells[-1])
+            if m_jn:
+                counterparty_jurir_no = m_jn.group(0)
+            continue
+        if counterparty_raw and len(cells) >= 2 and "사업자등록번호" in c0 and counterparty_bizr_no is None:
+            m_bn = re.search(r"\d{3}-?\d{2}-?\d{5}", cells[-1])
+            if m_bn:
+                counterparty_bizr_no = m_bn.group(0)
+            continue
         if "자기자본대비" in c0 or any("자기자본대비" in c.replace(" ", "") for c in cells[:-1]):
             if equity_ratio_pct is None:
                 equity_ratio_pct = _parse_float_pct(cells[-1])
@@ -316,8 +328,13 @@ def parse_credit_contract_xml(
         if p_res.match_stage == "MANUAL_REVIEW":
             parse_status = "NEEDS_REVIEW"
 
-    # 채무자 / 차입자 법인을 EntityLinker 5단계로 연결
-    cp_res = linker.link(counterparty_raw, reporting_corp_code=provider_id)
+    # 채무자 / 차입자 법인을 EntityLinker로 연결 (공시 원문에 법인/사업자등록번호가 있으면 식별번호 우선 대조)
+    cp_res = linker.link(
+        counterparty_raw,
+        reporting_corp_code=provider_id,
+        jurir_no=counterparty_jurir_no,
+        bizr_no=counterparty_bizr_no,
+    )
     match_logs.append(cp_res)
     if cp_res.entity_type == "UnlistedEntity":
         unlisted.append(
