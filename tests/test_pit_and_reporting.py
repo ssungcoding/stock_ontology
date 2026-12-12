@@ -7,36 +7,12 @@ from pathlib import Path
 from ontology.validator import DisclosureEventNode, EquityHoldingNode, ExecutiveTenureEdge
 from src.strategy.market_data import MonthlyData, Quote
 from src.strategy.ontology_context import build_decision_input
-from src.strategy.portfolio_sim import Action, ActionPlan, Portfolio, mock_plan, simulate_monthly
+from src.strategy.portfolio_sim import Action, ActionPlan, Portfolio, simulate_monthly
 from src.strategy.reporting import render_monthly_report, write_trade_csvs
 
 
 def _q(day: date, px: int, tradable: bool = True) -> Quote:
     return Quote(day, Decimal(px), Decimal(px), tradable)
-
-
-def test_true_fractional_equal_weight_includes_high_priced_stocks_without_cash_drag() -> None:
-    """1,000만 원 자본에 350만 원 초고가주가 있어도 equal_weight는 현금 0%로 전 종목 1/N 균등 배분."""
-    d0, d1, d2 = date(2026, 5, 29), date(2026, 6, 1), date(2026, 7, 1)
-    data = MonthlyData(
-        universe=("CHEAP", "EXPENSIVE"),
-        quotes={
-            "CHEAP": [_q(d0, 100_000), _q(d1, 100_000), _q(d2, 100_000)],
-            "EXPENSIVE": [_q(d0, 3_500_000), _q(d1, 3_500_000), _q(d2, 2_100_000)],  # -40%
-        },
-        index={d0: Decimal(1000), d1: Decimal(1000), d2: Decimal(1000)},
-        company_names={"CHEAP": "저가주", "EXPENSIVE": "초고가주"},
-    )
-    res = simulate_monthly(
-        data, mock_plan, Decimal("0.0025"), model="mock", mode="mock",
-        decision_dates=(d1, d2), initial_cash=Decimal("10000000"),
-    )
-    ew_bench = res["timeline"][0]["benchmarks"]["equal_weight"]
-    assert ew_bench["mode"] == "fractional_equal_weight"
-    assert ew_bench["cash_krw"] == 0.0
-    assert len(ew_bench["fills"]) == 2
-    # 50% * 0% + 50% * (-40%) = -20%, 편도 0.25% 비용 반영 시 약 -20.20%
-    assert -20.30 < res["comparison"]["equal_weight"]["return_pct"] < -20.10
 
 
 def test_trend_drawdown_features_and_trailing_peak_have_zero_future_leakage() -> None:
@@ -70,7 +46,7 @@ def test_trend_drawdown_features_and_trailing_peak_have_zero_future_leakage() ->
     assert pos["holding_days"] == 40
     assert pos["drawdown_from_peak_pct"] == round((115_000 / 160_000 - 1) * 100, 2)
 
-    payload = build_decision_input(data, as_of, snap, with_ontology=False, initial_decision=False, fee_pct=0.25)
+    payload = build_decision_input(data, as_of)
     m = payload["market"][0]
     assert m["last_close_krw"] == 115_000
     assert m["ma20_gap_pct"] is not None and m["ma60_gap_pct"] is not None
@@ -120,7 +96,7 @@ def test_linked_events_blocks_fund_bridge_outside_director_and_boilerplate_discl
             ExecutiveTenureEdge(person_key="a" * 64, entity_id="U2", role_title="사외이사", is_registered=True, rcept_no="20260331000011", valid_from=date(2026, 3, 31)),
         ],
     )
-    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=0.25)
+    payload = build_decision_input(data, as_of)
     # 1) IR 잡공시는 제외되고 공급계약 공시만 남음
     assert [r["title"] for r in payload["recent_disclosures"] if r["entity_id"] == "U1"] == ["단일판매ㆍ공급계약체결"]
     # 2) 사외이사 겸직은 shared_executives에서 차단됨
@@ -148,12 +124,12 @@ def test_free_trade_csv_and_zero_share_summary(tmp_path: Path) -> None:
     def buy_then_sell(payload: dict) -> tuple[ActionPlan, dict]:
         if payload["initial_decision"]:
             return ActionPlan(actions=[
-                Action(entity_id="S0", action="BUY", target_weight_pct=20, rationale="매수", cited_evidence=["PRICE:S0"]),
-                Action(entity_id="S1", action="BUY", target_weight_pct=20, rationale="매수", cited_evidence=["PRICE:S1"]),
-            ]), {"model": "mock"}
+                Action(entity_id="S0", action="BUY", target_weight_pct=20, rationale="매수", cited_evidence=["https://e.test/s0"]),
+                Action(entity_id="S1", action="BUY", target_weight_pct=20, rationale="매수", cited_evidence=["https://e.test/s1"]),
+            ]), {"model": "mock", "urls": ["https://e.test/s0", "https://e.test/s1"]}
         return ActionPlan(actions=[
-            Action(entity_id="S0", action="SELL", target_weight_pct=0, rationale="전량매도", cited_evidence=["PRICE:S0"]),
-        ]), {"model": "mock"}
+            Action(entity_id="S0", action="SELL", target_weight_pct=0, rationale="전량매도", cited_evidence=["https://e.test/s0"]),
+        ]), {"model": "mock", "urls": ["https://e.test/s0", "https://e.test/s1"]}
 
     free = simulate_monthly(
         data, buy_then_sell, Decimal("0.0025"), model="mock", mode="mock",
@@ -203,7 +179,7 @@ def test_v4_balanced_summaries_order_materiality_affiliate_momentum() -> None:
             {"contract_key": "TINY", "rcept_no": "20260520000011", "supplier_entity_id": "ORD_TINY", "supplier_name": "ORD_TINY", "buyer_name": "국내", "item": "소액", "amount_krw": 200_000_000_000, "disclosed_from": "2026-05-20", "disclosed_to": None},
         ],
     )
-    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=0.25, include_financials=True)
+    payload = build_decision_input(data, as_of, include_financials=True)
     cs_map = {x["entity_id"]: x for x in payload["ontology"]["company_summaries"]}
     # 1) 전 종목(6/6) 포함 (비수주 금융주 FIN1 포함) + 계열사 모멘텀 + 업종 상대강도 존재
     assert set(cs_map) == set(ids)

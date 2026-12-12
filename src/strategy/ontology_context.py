@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 
 from ontology.validator import EquityHoldingNode, ExecutiveTenureEdge
+from src.graph.neo4j_sync import is_contract_active
 from src.ingestion.opendart import classify_report_nm
 from src.lake.parsers.credit import induty_code_to_name
 from src.strategy.market_data import (
@@ -69,6 +70,9 @@ _LINKED_FILING_KEYWORDS = (
 )
 
 
+_SUBSIDIARY_RELATIONS = {"자회사", "종속회사", "손자회사", "해외자회사", "해외종속회사", "국내자회사"}
+
+
 @dataclass(frozen=True)
 class _LinkedRelation:
     source: str
@@ -77,6 +81,27 @@ class _LinkedRelation:
     adverse_only: bool
     available_from: date
     equity_path: tuple[tuple[str, str], ...] = ()
+    effective_stake_pct: float | None = None
+    control_status: str = "EQUITY_ONLY"
+    book_value_krw: int | None = None
+    investee_net_income_krw: int | None = None
+    credit_amount_krw: int | None = None
+    credit_equity_ratio_pct: float | None = None
+
+
+def _classify_signal(ev_code: str | None, title: str) -> str:
+    # 계약 종료·정정 제목은 신규 수주나 배당 증가를 입증하지 않는다.
+    if re.search(r"해지|해제|철회|취소", title):
+        return "NEUTRAL"
+    if ev_code in _ADVERSE_EVENT_CODES:
+        return "RISK"
+    if _RISK_TITLE_RE.search(title) and not _RISK_EXCLUDE_RE.search(title):
+        return "RISK"
+    if "정정" in title or "재공시" in title:
+        return "NEUTRAL"
+    if ev_code in _POSITIVE_EVENT_CODES or _POSITIVE_TITLE_RE.search(title):
+        return "POSITIVE"
+    return "NEUTRAL"
 
 
 def _entity_label(data: MonthlyData, eid: str, latest_identities: dict[str, dict[str, Any]]) -> tuple[str | None, str | None]:
@@ -110,9 +135,7 @@ def _fact_priority(kind: str, row: dict[str, Any], universe: set[str], as_of: da
 
 
 def build_decision_input(
-    data: MonthlyData, as_of: date, portfolio: dict[str, Any], *,
-    with_ontology: bool, initial_decision: bool, fee_pct: float,
-    include_financials: bool = False, position_cap_pct: float = 30.0,
+    data: MonthlyData, as_of: date, *, include_financials: bool = False,
 ) -> dict[str, Any]:
     universe = set(data.universe)
     filings = data.historical_filings(as_of)
@@ -170,20 +193,24 @@ def build_decision_input(
 
     decision: dict[str, Any] = {
         "as_of": as_of.isoformat(),
-        "initial_decision": initial_decision, "fee_per_side_pct": fee_pct,
-        "single_stock_limit_pct": position_cap_pct,
         "benchmark_context": bench_ctx,
-        "market": market, "portfolio": portfolio,
+        "market": market,
         "recent_disclosures": compact_disclosures,
     }
     latest_annual_rev_eok: dict[str, tuple[date, float]] = {}
     latest_ann_rev_fallback_eok: dict[str, float] = {}
+    latest_equity_eok: dict[str, float] = {}
+    latest_ann_net_inc_eok: dict[str, float] = {}
     if data.financials:
         latest_fin: dict[str, dict[str, Any]] = {}
         latest_shares: dict[str, tuple[date, int]] = {}
         for rec in data.financials:
             eid = str(rec.get("entity_id") or "")
             disc = _as_date(rec.get("disclosed_date"))
+            receipt = str(rec.get("rcept_no") or "")
+            reported = all_receipt_days.get(receipt) or _receipt_day(receipt)
+            if disc and reported:
+                disc = max(disc, reported)
             if eid not in universe or disc is None or disc > as_of:
                 continue
             if str(rec.get("reprt_code") or "") == "11011" and rec.get("revenue_krw"):
@@ -245,6 +272,10 @@ def build_decision_input(
             scale = 4.0 if is_standalone_q else quarter_scale.get(str(rc or "11011"), 1.0)
             if item.get("revenue_eok") and item["revenue_eok"] > 0:
                 latest_ann_rev_fallback_eok[eid] = round(float(item["revenue_eok"]) * scale, 1)
+            if item.get("equity_eok") and item["equity_eok"] > 0:
+                latest_equity_eok[eid] = float(item["equity_eok"])
+            if item.get("net_inc_eok") is not None:
+                latest_ann_net_inc_eok[eid] = round(float(item["net_inc_eok"]) * scale, 1)
             if px and px > 0:
                 if sh_pair:
                     mcap = float(px) * sh_pair[1]
@@ -264,14 +295,31 @@ def build_decision_input(
             fin_rows.append(item)
         if include_financials:
             decision["financials"] = fin_rows
-    if not with_ontology:
-        return decision
 
     by_type: dict[str, list[dict[str, Any]]] = {kind: [] for kind in RELATIONS}
     neighbors: dict[str, list[_LinkedRelation]] = defaultdict(list)
 
+    # 공식 공시 근거로 지배(자회사/종속회사) 여부가 확인된 (holder, target) 쌍 수집 (지분율 20~50%만으로 추정하지 않음)
+    active_credit_and_col = [c for c in [*data.credit, *data.collateral] if is_contract_active(c, as_of)]
+    confirmed_control: dict[tuple[str, str], str] = {}
+    for c in active_credit_and_col:
+        rel_clean = re.sub(r"\s+", "", str(c.counterparty_relation or ""))
+        if rel_clean in _SUBSIDIARY_RELATIONS:
+            confirmed_control.setdefault(
+                (c.provider_entity_id, c.counterparty_entity_id),
+                f"credit_relation:{rel_clean}:{c.rcept_no}",
+            )
+        if c.filing_corp_id and c.filing_corp_id != c.provider_entity_id:
+            confirmed_control.setdefault(
+                (c.filing_corp_id, c.provider_entity_id),
+                f"subsidiary_filing:{c.rcept_no}",
+            )
+
     def add(kind: str, left: str, right: str, receipts: tuple[str, ...], known_since: date,
-            *, effective_from: date | None = None, **fields: Any) -> None:
+            *, effective_from: date | None = None,
+            _book_value_krw: int | None = None,
+            _investee_net_income_krw: int | None = None,
+            **fields: Any) -> None:
         if left == right or (left not in universe and right not in universe):
             return
         proof_dates = [all_receipt_days.get(receipt) or _receipt_day(receipt) for receipt in receipts]
@@ -299,18 +347,30 @@ def build_decision_input(
             available = max(published, effective_from or published)
             if kind == "equity":
                 stake = float(fields.get("stake_pct") or 0.0)
+                c_status = str(fields.get("control_status") or "EQUITY_ONLY")
                 if stake >= 20.0:
-                    # 자회사(right) -> 지배 모회사(left): 전체 주요 이벤트 전이
+                    # 출자 방향을 표시한다. 지분율만으로 지배관계를 단정하지 않는다.
                     if left in universe:
-                        neighbors[left].append(_LinkedRelation(right, f"자회사 지분 {stake:g}%", ev_t, False, available, ((left, right),)))
-                    # 모회사(left) -> 자회사(right): 중대 악재만 역전이
+                        neighbors[left].append(_LinkedRelation(
+                            right, f"피출자사 지분 {stake:g}%", ev_t, False, available, ((left, right),),
+                            effective_stake_pct=stake, control_status=c_status,
+                            book_value_krw=_book_value_krw, investee_net_income_krw=_investee_net_income_krw,
+                        ))
+                    # 출자사의 중대 악재만 피출자사에 전달 (출자사의 장부가액은 피출자사의 출자 노출이 아님)
                     if right in universe:
-                        neighbors[right].append(_LinkedRelation(left, f"모회사 지분 {stake:g}%", ev_t, True, available, ((left, right),)))
+                        neighbors[right].append(_LinkedRelation(
+                            left, f"출자사 지분 {stake:g}%", ev_t, True, available, ((left, right),),
+                            effective_stake_pct=stake, control_status=c_status,
+                        ))
             elif kind in ("debt_guarantees", "money_loans", "collateral"):
                 # 단방향 신용 전이: 채무자/차입자(right) -> 보증인/대여자(left)
                 if left in universe:
                     amt_s = f" {_eok(fields['amount_krw'])}억" if fields.get("amount_krw") else ""
-                    neighbors[left].append(_LinkedRelation(right, f"{kind}{amt_s}", ev_t, False, available))
+                    neighbors[left].append(_LinkedRelation(
+                        right, f"{kind}{amt_s}", ev_t, False, available,
+                        credit_amount_krw=fields.get("amount_krw"),
+                        credit_equity_ratio_pct=fields.get("equity_ratio_pct"),
+                    ))
             elif kind == "supply":
                 # 핵심 공급망(1,000억 이상)만 양방향 전이 (소액 납품사 노이즈 차단)
                 amt = fields.get("amount_krw") or 0
@@ -338,9 +398,34 @@ def build_decision_input(
         holding_history[h.holder_entity_id, h.target_entity_id].append((available, h))
         if h.valid_to is None or h.valid_to >= as_of:
             verified_holdings.append((available, h))
+            if h.control_status == "CONFIRMED_CONTROL":
+                confirmed_control.setdefault(
+                    (h.holder_entity_id, h.target_entity_id),
+                    h.control_evidence or f"disclosure:{h.rcept_no}",
+                )
     for _, holding in verified_holdings:
+        pair = (holding.holder_entity_id, holding.target_entity_id)
+        c_ev = confirmed_control.get(pair)
+        c_status = "CONFIRMED_CONTROL" if c_ev else "EQUITY_ONLY"
+        eq_fields: dict[str, Any] = {"stake_pct": holding.stake_pct, "control_status": c_status}
+        if c_ev:
+            eq_fields["control_evidence"] = c_ev
+        if holding.stock_kind:
+            eq_fields["stock_kind"] = holding.stock_kind
+        if holding.book_value_krw is not None:
+            bv_eok = _eok(holding.book_value_krw)
+            eq_fields["book_value_eok"] = bv_eok
+            holder_eq = latest_equity_eok.get(holding.holder_entity_id)
+            if holder_eq and holder_eq > 0 and bv_eok is not None:
+                eq_fields["book_value_to_holder_equity_pct"] = round(bv_eok / holder_eq * 100.0, 2)
+        if holding.investee_net_income_krw is not None:
+            ni_eok = _eok(holding.investee_net_income_krw)
+            eq_fields["investee_net_income_eok"] = ni_eok
+            if ni_eok is not None:
+                eq_fields["attributable_net_income_eok"] = round(ni_eok * holding.stake_pct / 100.0, 1)
         add("equity", holding.holder_entity_id, holding.target_entity_id, (holding.rcept_no,),
-            holding.valid_from, stake_pct=holding.stake_pct)
+            holding.valid_from, _book_value_krw=holding.book_value_krw,
+            _investee_net_income_krw=holding.investee_net_income_krw, **eq_fields)
 
     executives: dict[str, dict[str, ExecutiveTenureEdge]] = defaultdict(dict)
     for tenure in data.tenures:
@@ -356,16 +441,11 @@ def build_decision_input(
                 a, b = tenures[src], tenures[dst]
                 add("shared_executives", src, dst, (a.rcept_no, b.rcept_no), max(a.valid_from, b.valid_from))
 
-    for c in [*data.credit, *data.collateral]:
-        if (
-            c.parse_status == "OK" and c.disclosed_from <= as_of
-            and (c.disclosed_to is None or as_of <= c.disclosed_to)
-            and c.valid_from <= as_of and (c.valid_to is None or as_of <= c.valid_to)
-        ):
-            kind = {"DEBT_GUARANTEE": "debt_guarantees", "MONEY_LOAN": "money_loans", "COLLATERAL": "collateral"}[c.contract_type]
-            add(kind, c.provider_entity_id, c.counterparty_entity_id, (c.rcept_no,), c.disclosed_from,
-                effective_from=c.valid_from, amount_krw=c.amount_krw, equity_ratio_pct=c.equity_ratio_pct,
-                counterparty_relation=c.counterparty_relation)
+    for c in active_credit_and_col:
+        kind = {"DEBT_GUARANTEE": "debt_guarantees", "MONEY_LOAN": "money_loans", "COLLATERAL": "collateral"}[c.contract_type]
+        add(kind, c.provider_entity_id, c.counterparty_entity_id, (c.rcept_no,), c.disclosed_from,
+            effective_from=c.valid_from, amount_krw=c.amount_krw, equity_ratio_pct=c.equity_ratio_pct,
+            counterparty_relation=c.counterparty_relation)
     for c in data.supply:
         if c.active_on(as_of):
             add("supply", c.supplier.entity_id, c.buyer.entity_id, (c.rcept_no,), c.disclosed_from,
@@ -468,8 +548,12 @@ def build_decision_input(
                 if sub != target and sub not in direct_nbs:
                     direct_nbs.add(sub)
                     neighbors[target].append(_LinkedRelation(
-                        sub, f"2홉 손자회사({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), False,
+                        sub, f"2홉 간접출자({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), False,
                         max(d1, d2), ((target, mid), (mid, sub)),
+                        effective_stake_pct=round(s1 * s2 / 100.0, 2),
+                        control_status="CONFIRMED_CONTROL" if (
+                            (target, mid) in confirmed_control and (mid, sub) in confirmed_control
+                        ) else "EQUITY_ONLY",
                     ))
                 if sub != target and sub in universe:
                     listed_peers[target].add(sub)
@@ -482,8 +566,9 @@ def build_decision_input(
                 if sib != target and sib not in direct_nbs:
                     direct_nbs.add(sib)
                     neighbors[target].append(_LinkedRelation(
-                        sib, f"2홉 동일그룹({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), True,
+                        sib, f"2홉 공통출자사({mid_name or mid} {s1:g}%→{s2:g}%)", (r1, r2), True,
                         max(d1, d2), ((mid, target), (mid, sib)),
+                        effective_stake_pct=round(s1 * s2 / 100.0, 2),
                     ))
                 if sib != target and sib in universe:
                     listed_peers[target].add(sib)
@@ -500,18 +585,25 @@ def build_decision_input(
         ):
             recent_ext_filings[row["entity_id"]].append(row)
 
-    def _classify_signal(ev_code: str | None, title: str) -> str:
-        if ev_code in _ADVERSE_EVENT_CODES:
-            return "RISK"
-        if _RISK_TITLE_RE.search(title) and not _RISK_EXCLUDE_RE.search(title):
-            return "RISK"
-        if ev_code in _POSITIVE_EVENT_CODES or _POSITIVE_TITLE_RE.search(title):
-            return "POSITIVE"
-        return "NEUTRAL"
+    # PIT 공급계약 원장(전체 공급사 대상) 및 자본조달 조건 인덱싱 → 연결 사건의 경제적 영향력 정량화
+    supply_orders_by_rcept: dict[str, dict[str, Any]] = {}
+    for od in data.supply_orders:
+        rno = str(od.get("rcept_no") or "")
+        df = _as_date(od.get("disclosed_from"))
+        reported = all_receipt_days.get(rno) or _receipt_day(rno)
+        if not rno or df is None or df > as_of or (reported and reported > as_of):
+            continue
+        supply_orders_by_rcept[rno] = od
 
     linked_events_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     for target in data.universe:
         t_name = market_by_id[target]["name"] or target
+        target_rev = (
+            latest_annual_rev_eok[target][1]
+            if target in latest_annual_rev_eok
+            else latest_ann_rev_fallback_eok.get(target)
+        )
+        target_eq = latest_equity_eok.get(target)
         for link in neighbors.get(target, []):
             nb_id = link.source
             if nb_id == target:
@@ -530,9 +622,19 @@ def build_decision_input(
                 if ev_code is None and not is_corr and inferred_code:
                     ev_code = inferred_code
                 sig = _classify_signal(ev_code or inferred_code, fl["title"])
+                od = supply_orders_by_rcept.get(fl["receipt"])
+                if od is not None and str(od.get("supplier_entity_id") or "") != nb_id:
+                    od = None
+                # 원문 공급계약 원장에서 해지(END)와 음(-)의 계약 변경액이 확인된 경우 RISK로 반영
+                if od is not None and od.get("change") == "END" and (od.get("change_amount_krw") or 0) < 0:
+                    sig = "RISK"
                 if link.adverse_only and sig != "RISK":
                     continue
                 rel_tag, edge_ev = link.label, link.receipts
+                eff_stake = link.effective_stake_pct
+                rel_control = link.control_status
+                rel_bv = link.book_value_krw
+                rel_ni = link.investee_net_income_krw
                 event_day = fl["published_on"]
                 if event_day < link.available_from:
                     # shortcut: restore prior equity disclosures only, expand when other relations need version history.
@@ -547,19 +649,88 @@ def build_decision_input(
                         continue
                     edge_ev = tuple(h.rcept_no for h in historical)
                     if len(historical) == 1:
-                        rel_tag = f"{rel_tag.split(' 지분')[0]} 지분 {historical[0].stake_pct:g}%"
+                        prefix = rel_tag.split(" 지분")[0]
+                        rel_tag = f"{prefix} 지분 {historical[0].stake_pct:g}%"
+                        eff_stake = historical[0].stake_pct
+                        rel_control = "CONFIRMED_CONTROL" if historical[0].control_status == "CONFIRMED_CONTROL" else "EQUITY_ONLY"
+                        if prefix == "피출자사":
+                            rel_bv = historical[0].book_value_krw
+                            rel_ni = historical[0].investee_net_income_krw
+                        else:
+                            rel_bv, rel_ni = None, None
                     else:
                         stakes = "→".join(f"{h.stake_pct:g}%" for h in historical)
                         rel_tag = f"{rel_tag.split('(')[0]}(공시 당시 지분 {stakes})"
+                        eff_stake = round(historical[0].stake_pct * historical[1].stake_pct / 100.0, 2)
+                        rel_control = "CONFIRMED_CONTROL" if all(h.control_status == "CONFIRMED_CONTROL" for h in historical) else "EQUITY_ONLY"
+                        rel_bv, rel_ni = None, None
+
+                impact: dict[str, Any] = {}
+                target_holds_source = rel_tag.startswith(("피출자사", "2홉 간접출자"))
+                if od is not None:
+                    chg_type = str(od.get("change") or ("AMEND" if is_corr else "NEW"))
+                    amt_krw = od.get("amount_krw")
+                    chg_krw = od.get("change_amount_krw")
+                    if chg_type == "NEW" and chg_krw is None and amt_krw is not None:
+                        signed_chg_krw: int | None = int(amt_krw)
+                    elif chg_krw is not None:
+                        signed_chg_krw = int(chg_krw)
+                    else:
+                        signed_chg_krw = None
+                    impact["contract_change_type"] = chg_type
+                    if amt_krw is not None:
+                        impact["contract_amount_eok"] = _eok(amt_krw)
+                    if signed_chg_krw is not None:
+                        chg_eok = _eok(signed_chg_krw)
+                        impact["contract_change_eok"] = chg_eok
+                        weight = (
+                            (eff_stake / 100.0) if (target_holds_source and eff_stake is not None)
+                            else (1.0 if rel_tag.startswith("공급계약") else None)
+                        )
+                        if weight is not None and chg_eok is not None:
+                            attr_chg = round((signed_chg_krw / 100_000_000) * weight, 1)
+                            impact["attributable_change_eok"] = attr_chg
+                            vf, vt = _as_date(od.get("valid_from")), _as_date(od.get("valid_to"))
+                            years = max(1.0, (vt - vf).days / 365.0) if (vf and vt and vt > vf) else 1.0
+                            ann_attr_chg = round(attr_chg / years, 1)
+                            impact["annualized_attributable_change_eok"] = ann_attr_chg
+                            if target_rev and target_rev > 0:
+                                impact["impact_to_target_rev_pct"] = round(attr_chg / target_rev * 100.0, 2)
+                                impact["annualized_impact_to_target_rev_pct"] = round(ann_attr_chg / target_rev * 100.0, 2)
+                ft = data.financing_terms.get(fl["receipt"])
+                if isinstance(ft, dict):
+                    if ft.get("issue_amount_eok") is not None:
+                        impact["issue_amount_eok"] = round(float(ft["issue_amount_eok"]), 1)
+                        if target_holds_source and eff_stake is not None:
+                            impact["attributable_issue_eok"] = round(float(ft["issue_amount_eok"]) * eff_stake / 100.0, 1)
+                    if ft.get("dilution_pct") is not None:
+                        impact["dilution_pct"] = round(float(ft["dilution_pct"]), 2)
+                    if ft.get("issue_method"):
+                        impact["issue_method"] = str(ft["issue_method"])
+                if target_holds_source and rel_bv is not None:
+                    bv_eok = _eok(rel_bv)
+                    impact["equity_book_value_eok"] = bv_eok
+                    if target_eq and target_eq > 0 and bv_eok is not None:
+                        impact["equity_exposure_to_target_equity_pct"] = round(bv_eok / target_eq * 100.0, 2)
+                    if isinstance(ft, dict) and ft.get("dilution_pct") is not None and bv_eok is not None:
+                        impact["book_value_at_dilution_risk_eok"] = round(bv_eok * float(ft["dilution_pct"]) / 100.0, 1)
+                if target_holds_source and rel_ni is not None and eff_stake is not None:
+                    impact["attributable_net_income_eok"] = round((rel_ni / 100_000_000) * eff_stake / 100.0, 1)
+                if link.credit_amount_krw is not None:
+                    impact["credit_exposure_eok"] = _eok(link.credit_amount_krw)
+                if link.credit_equity_ratio_pct is not None:
+                    impact["credit_equity_ratio_pct"] = round(float(link.credit_equity_ratio_pct), 2)
+
                 stem = _AMEND_PREFIX_RE.sub("", fl["title"]).strip()[:24]
                 dedup_token = fl["receipt"] if (ev_code == "MAJOR_CONTRACT" and not is_corr) else (ev_code or inferred_code or stem)
                 dedup_key = (target, nb_id, dedup_token)
-                cand = {
+                cand: dict[str, Any] = {
                     "target_entity_id": target,
                     "target_name": t_name,
                     "source_entity_id": nb_id,
                     "source_name": nb_name or fl.get("company_name") or nb_id,
                     "relation": rel_tag,
+                    "control_status": rel_control,
                     "signal": sig,
                     "date": fl["published_on"].isoformat(),
                     "event_code": ev_code,
@@ -568,15 +739,31 @@ def build_decision_input(
                     "receipt": fl["receipt"],
                     "edge_evidence": list(edge_ev),
                 }
+                if eff_stake is not None:
+                    cand["effective_stake_pct"] = eff_stake
+                if impact:
+                    cand["economic_impact"] = impact
                 prev_ev = linked_events_map.get(dedup_key)
                 if prev_ev is None or (cand["date"], cand["receipt"]) > (prev_ev["date"], prev_ev["receipt"]):
                     linked_events_map[dedup_key] = cand
 
     all_linked = list(linked_events_map.values())
+    def _materiality_score(r: dict[str, Any]) -> float:
+        imp = r.get("economic_impact") or {}
+        return max(
+            abs(float(imp.get("impact_to_target_rev_pct") or 0.0)),
+            abs(float(imp.get("equity_exposure_to_target_equity_pct") or 0.0)),
+            abs(float(imp.get("credit_equity_ratio_pct") or 0.0)),
+            abs(float(imp.get("dilution_pct") or 0.0)),
+        )
+
     def _le_sort_key(r: dict[str, Any]) -> tuple:
         is_direct = "2홉" not in r["relation"]
+        mat = _materiality_score(r)
         return (
             is_direct,
+            mat >= 1.0,
+            round(mat, 2),
             r["source_entity_id"] not in universe,
             r["event_code"] is not None,
             not r.get("is_correction", False),
@@ -600,7 +787,7 @@ def build_decision_input(
 
     linked_pos_by_target: dict[str, int] = defaultdict(int)
     linked_risk_by_target: dict[str, int] = defaultdict(int)
-    for le in linked_events:
+    for le in all_linked:
         if le["signal"] == "RISK":
             linked_risk_by_target[le["target_entity_id"]] += 1
         elif le["signal"] == "POSITIVE":
@@ -617,9 +804,10 @@ def build_decision_input(
         if sup_id not in universe:
             continue
         df = _as_date(od.get("disclosed_from"))
-        if df is None or not order_window <= df <= as_of:
-            continue
         receipt = str(od.get("rcept_no") or "")
+        reported = all_receipt_days.get(receipt) or _receipt_day(receipt)
+        if df is None or not order_window <= df <= as_of or (reported and reported > as_of):
+            continue
         change = od.get("change")
         if change is None:
             # Older ledgers lack a change type. Corrections cannot create new orders.
@@ -642,7 +830,7 @@ def build_decision_input(
     controlling_pairs = {
         (h.holder_entity_id, h.target_entity_id)
         for _, h in verified_holdings if h.stake_pct >= 50.0
-    }
+    } | set(confirmed_control)
     for kind in ("debt_guarantees", "money_loans"):
         for f in by_type[kind]:
             prov = f["from"]
@@ -692,7 +880,7 @@ def build_decision_input(
             summary["linked_risk_events"] = risk_cnt
         if pos_cnt > 0:
             summary["linked_positive_events"] = pos_cnt
-        if c_pct >= 10.0:
+        if c_pct > 0 or c_eok > 0:
             summary["active_credit_exposure_eok"] = c_eok
             summary["active_credit_equity_ratio_sum_pct"] = c_pct
             summary["external_credit_eq_pct"] = ext_c_pct
@@ -792,9 +980,9 @@ def build_candidate_ontology_dossier(
 
 
 def known_evidence(payload: dict, entity_id: str | None = None) -> set[str]:
-    known = {row["evidence"] for row in payload["market"]
+    known = {row["evidence"] for row in payload.get("market", ())
              if entity_id is None or row["evidence"] == f"PRICE:{entity_id}"}
-    known.update(row["receipt"] for row in payload["recent_disclosures"]
+    known.update(row["receipt"] for row in payload.get("recent_disclosures", ())
                  if entity_id is None or row.get("entity_id") == entity_id)
     for fin in payload.get("financials") or []:
         if fin.get("receipt") and (entity_id is None or fin.get("entity_id") == entity_id):

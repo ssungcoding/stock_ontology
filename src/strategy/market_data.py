@@ -23,6 +23,7 @@ from ontology.validator import (
 from src.core.repository import LocalFileRepository
 from src.ingestion.opendart import classify_report_nm
 from src.lake.parsers.credit import induty_code_to_name
+from src.lake.parsers.disclosures import _parse_optional_int, classify_investment_control
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class MonthlyData:
     entity_directory: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: list[DisclosureEventNode] = field(default_factory=list)
     supply_orders: list[dict[str, Any]] = field(default_factory=list)
+    financing_terms: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def latest(self, entity_id: str, day: date) -> Quote | None:
         prices = self.quotes.get(entity_id, [])
@@ -82,6 +84,74 @@ def _receipt_day(receipt: str) -> date | None:
 
 def _text(value: Any) -> str:
     return str(value).strip() if pd.notna(value) else ""
+
+
+def _enrich_holdings_from_bronze(
+    holdings: list[EquityHoldingNode], bronze_dir: Path,
+) -> list[EquityHoldingNode]:
+    """Attach control purpose, stock kind, and KRW book/earnings exposure from Bronze Parquet without mutating Gold JSON."""
+    if not holdings or all(
+        h.control_status is not None and (not h.holding_id.startswith("OTRCPR-") or h.book_value_krw is not None)
+        for h in holdings
+    ):
+        return holdings
+
+    otrcpr_map: dict[str, dict[str, Any]] = {}
+    otrcpr_path = bronze_dir / "otrcpr.parquet"
+    if otrcpr_path.exists():
+        cols = [
+            "rcept_no", "invstmnt_purps", "trmend_blce_acntbk_amount",
+            "recent_bsns_year_fnnr_sttus_tot_assets", "recent_bsns_year_fnnr_sttus_thstrm_ntpf",
+        ]
+        df_o = pd.read_parquet(otrcpr_path)
+        avail = [c for c in cols if c in df_o.columns]
+        for idx, row in enumerate(df_o[avail].to_dict("records")):
+            rno = _text(row.get("rcept_no"))
+            if rno:
+                otrcpr_map[f"OTRCPR-{rno}-{idx}"] = row
+
+    hyslr_map: dict[str, str] = {}
+    hyslr_path = bronze_dir / "hyslr.parquet"
+    if hyslr_path.exists():
+        df_h = pd.read_parquet(hyslr_path)
+        if "rcept_no" in df_h.columns and "stock_knd" in df_h.columns:
+            for idx, row in enumerate(df_h[["rcept_no", "stock_knd"]].to_dict("records")):
+                rno = _text(row.get("rcept_no"))
+                sk = _text(row.get("stock_knd"))
+                if rno and sk and sk not in ("-", "N/A", "None"):
+                    hyslr_map[f"HYSLR-{rno}-{idx}"] = sk
+
+    enriched: list[EquityHoldingNode] = []
+    for h in holdings:
+        updates: dict[str, Any] = {}
+        o_row = otrcpr_map.get(h.holding_id)
+        if o_row is not None:
+            purp = " ".join(_text(o_row.get("invstmnt_purps")).split())
+            purp = purp if purp and purp not in ("-", "N/A", "None") else None
+            c_status, c_ev = classify_investment_control(purp)
+            if h.investment_purpose is None and purp:
+                updates["investment_purpose"] = purp
+            if h.control_status is None:
+                updates["control_status"] = c_status
+            if h.control_evidence is None and c_ev:
+                updates["control_evidence"] = c_ev
+            if h.book_value_krw is None:
+                updates["book_value_krw"] = _parse_optional_int(o_row.get("trmend_blce_acntbk_amount"))
+            if h.investee_total_assets_krw is None:
+                updates["investee_total_assets_krw"] = _parse_optional_int(
+                    o_row.get("recent_bsns_year_fnnr_sttus_tot_assets")
+                )
+            if h.investee_net_income_krw is None:
+                updates["investee_net_income_krw"] = _parse_optional_int(
+                    o_row.get("recent_bsns_year_fnnr_sttus_thstrm_ntpf")
+                )
+        elif h.holding_id in hyslr_map:
+            if h.stock_kind is None:
+                updates["stock_kind"] = hyslr_map[h.holding_id]
+            if h.control_status is None:
+                updates["control_status"] = "EQUITY_ONLY"
+        enriched.append(h.model_copy(update=updates) if updates else h)
+    return enriched
 
 
 def load_monthly_data(
@@ -147,7 +217,8 @@ def load_monthly_data(
             continue
         filings.append({
             "receipt": receipt, "entity_id": _text(row.corp_code), "published_on": max(days),
-            "title": _text(row.report_nm), "company_name": _text(row.corp_name), "stock_code": _text(row.stock_code),
+            "title": _text(row.report_nm), "company_name": _text(getattr(row, "corp_name", None)),
+            "stock_code": _text(getattr(row, "stock_code", None)),
         })
     filings.sort(key=lambda row: (row["published_on"], row["receipt"]))
 
@@ -189,6 +260,10 @@ def load_monthly_data(
         entity_directory.setdefault(cc.provider.entity_id, {"name": cc.provider.entity_name, "entity_type": cc.provider.entity_type, "stock_code": cc.provider.stock_code})
         entity_directory.setdefault(cc.debtor.entity_id, {"name": cc.debtor.entity_name, "entity_type": cc.debtor.entity_type, "stock_code": cc.debtor.stock_code})
 
+    holdings = _enrich_holdings_from_bronze(holdings, bronze)
+    financing_terms = repo._read_json("gold_financing_terms.json", {})
+    if not isinstance(financing_terms, dict):
+        financing_terms = {}
     return MonthlyData(
         universe=universe, quotes=dict(quotes), index=index, filings=filings,
         company_names={entity: company_by_id[entity].entity_name for entity in universe},
@@ -196,6 +271,7 @@ def load_monthly_data(
         collateral=collateral_contracts, industries=industries,
         financials=repo.load_financials(), entity_directory=entity_directory,
         events=events, supply_orders=repo.load_supply_orders(),
+        financing_terms=financing_terms,
     )
 
 

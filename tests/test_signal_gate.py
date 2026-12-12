@@ -35,7 +35,7 @@ def test_gate_requires_both_historical_periods_to_pass():
 
 
 def test_source_receipt_does_not_cross_the_training_boundary():
-    event = {"event_code": "DILUTIVE_CB_BW", "signal": "RISK", "relation": "모회사 지분 25%",
+    event = {"event_code": "DILUTIVE_CB_BW", "signal": "RISK", "relation": "출자사 지분 25%",
              "edge_evidence": ["edge"], "title": "전환사채권발행결정", "date": "2026-05-30",
              "receipt": "receipt", "source_entity_id": "parent", "target_entity_id": "target"}
     payload = {"ontology": {"linked_events": [event], "company_summaries": []}}
