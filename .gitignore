@@ -6,3 +6,12 @@ __pycache__/
 *.pyc
 *.egg-info/
 .DS_Store
+
+# Local data exports and notes
+*.[cC][sS][vV]
+*.[mM][dD]
+![rR][eE][aA][dD][mM][eE].[mM][dD]
+
+# Local package builds
+/build/
+/dist/

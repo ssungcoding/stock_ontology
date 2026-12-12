@@ -15,7 +15,7 @@ if [ ! -x "$PYTHON_BIN" ]; then
 fi
 
 echo "============================================================"
-echo " KOSPI 50 온톨로지 + 재무제표 워크포워드 시뮬레이션 실행"
+echo " 일반 GPT와 온톨로지 GPT의 과거 매매 비교 (현재 웹 검색, 탐색용)"
 echo " Python: $PYTHON_BIN"
 echo " 설정 파일: config/simulation.yaml (기본값)"
 echo " 모델(.env): $(grep -E '^OPENAI_MODEL=' .env 2>/dev/null | cut -d= -f2- || echo '미설정')"

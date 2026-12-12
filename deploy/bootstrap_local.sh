@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -f ".env" ]; then
-  echo "[ERROR] .env 파일이 없습니다. 먼저 'cp .env.example .env' 후 API 키 3종을 입력해 주세요."
+  echo "[ERROR] .env 파일이 없습니다. 프로젝트 루트에 .env를 만들고 API 키와 모델을 설정해 주세요."
   exit 1
 fi
 
