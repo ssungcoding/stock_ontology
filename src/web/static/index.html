@@ -21,7 +21,7 @@
       </button>
       <button type="button" class="tab-btn" data-tab="tab-sim" aria-controls="tab-sim">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19h18M5 15l4-5 4 3 6-8"/><circle cx="19" cy="5" r="1.5"/></svg>
-        실전 백테스트
+        GPT 비교
       </button>
       <button type="button" class="tab-btn" data-tab="tab-graph" aria-controls="tab-graph">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 12h4m0 0V6h4m-4 6v6h4"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="3.5" width="5" height="5" rx="1"/><rect x="16" y="15.5" width="5" height="5" rx="1"/></svg>
@@ -45,7 +45,7 @@
       </button>
     </nav>
 
-    <div class="sidebar-foot">OpenDART · KRX · Ontology v4.1</div>
+    <div class="sidebar-foot">OpenDART · 기업 관계 온톨로지</div>
   </aside>
 
   <div class="workspace">
@@ -55,7 +55,7 @@
         <div class="page-head">
           <div>
             <h1 id="advisorTitle">AI 온톨로지 투자 추천 &amp; 스크리너</h1>
-            <p>1단계 추세·재무 Base Top-10 선별 → 2단계 12KB 기업관계 온톨로지 감사(자본희석·외부보증 지뢰 제거 &amp; 신선 수주·자회사 호재 승격)</p>
+            <p>추세와 재무로 후보를 고른 뒤 기업 관계와 공시 근거를 검토합니다.</p>
           </div>
           <div id="marketRegimePills" class="pill-row"></div>
         </div>
@@ -90,7 +90,7 @@
 
         <div class="card">
           <div class="card-head">
-            <div><h2>계열사·공급망 연결 이벤트 피드</h2><span class="muted">자회사 자본희석·신용 악재(RISK) 및 수주·주주환원 호재(POSITIVE) 실시간 전이</span></div>
+            <div><h2>계열사·공급망 연결 이벤트 피드</h2><span class="muted">연결사의 자본 조달, 수주, 주주 환원 관련 공시</span></div>
             <div class="seg-tabs" id="feedFilterTabs">
               <button type="button" class="seg-btn active" data-feed="ALL">전체</button>
               <button type="button" class="seg-btn" data-feed="RISK">RISK 악재</button>
@@ -128,15 +128,21 @@
 
       <section class="panel" id="tab-sim" aria-labelledby="simTitle" hidden>
         <div class="page-head">
-          <div><h1 id="simTitle">실전 워크포워드 백테스트</h1><p id="simSubtitle">저장된 KOSPI 50 실전 LLM 시뮬레이션(1년 풀사이클 · 6개월 폭락장 · 2단계 리랭커) 비교 분석</p></div>
+          <div><h1 id="simTitle">일반 GPT와 온톨로지 GPT</h1><p id="simSubtitle">같은 모델과 웹 검색 한도</p></div>
         </div>
 
+        <div class="card padded" id="pairedHoldings" hidden>
+          <h2>공동 출자 지분율 대조</h2>
+          <dl class="fact-grid" id="pairedScores"></dl>
+          <p id="pairedNote" class="muted"></p>
+        </div>
+        <h2>과거 가상매매</h2>
+        <p class="muted">현재 웹과 모델 지식에는 기준일 이후 정보가 섞일 수 있습니다. 수익률은 탐색용입니다.</p>
         <div class="card controls-card">
-          <div class="controls-sim" style="grid-template-columns:minmax(260px,1fr) auto auto auto">
+          <div class="controls-sim" style="grid-template-columns:minmax(260px,1fr) auto auto">
             <div class="field"><label for="simSelect">실험 선택</label><select id="simSelect"></select></div>
-            <a id="btnCsvOnt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">Ontology CSV ↓</a>
-            <a id="btnCsvTxt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#" hidden>관계 평문 CSV ↓</a>
-            <a id="btnCsvNo" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#">No-Ontology CSV ↓</a>
+            <a id="btnCsvOnt" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#" hidden>온톨로지 GPT CSV ↓</a>
+            <a id="btnCsvNo" class="ghost" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none" href="#" hidden>일반 GPT CSV ↓</a>
           </div>
         </div>
 
@@ -147,26 +153,15 @@
             <div><h2>일별 누적 수익률 추이 (%)</h2><span class="muted" id="simMetaNote"></span></div>
           </div>
           <div class="chart-legend" id="simChartLegend"></div>
-          <div class="padded" style="padding-top:6px"><svg id="simChartSvg" class="sim-chart" viewBox="0 0 960 270" role="img" aria-label="4전략 누적 수익률 곡선"></svg></div>
-        </div>
-
-        <div class="card" id="simSwapsCard" hidden>
-          <div class="card-head"><div><h2>온톨로지 월별 교체 인과 감사</h2><span class="muted">동일 현금 비중에서 온톨로지가 승격·강등한 종목과 다음 구간 수익률 차이</span></div></div>
-          <div class="table-scroll">
-            <table>
-              <thead><tr><th scope="col">결정일</th><th scope="col">승격 / 편입 (+)</th><th scope="col">강등 / 제외 (−)</th><th scope="col">다음 구간 격차</th></tr></thead>
-              <tbody id="simSwapsBody"></tbody>
-            </table>
-          </div>
+          <div class="padded" style="padding-top:6px"><svg id="simChartSvg" class="sim-chart" viewBox="0 0 960 270" role="img" aria-label="두 GPT 누적 수익률 곡선"></svg></div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div><h2>전체 거래 종목 손익 요약 (전량매도 0주 포함)</h2><span class="muted">실현손익 + 미청산 평가손익 통합 집계</span></div>
             <div class="seg-tabs" id="simPnlTabs">
-              <button type="button" class="seg-btn active" data-pnl-arm="ontology">Ontology GPT</button>
-              <button type="button" class="seg-btn" id="btnPnlTxt" data-pnl-arm="relation_text" hidden>관계 사실 평문 GPT</button>
-              <button type="button" class="seg-btn" data-pnl-arm="no_ontology">No-Ontology GPT</button>
+              <button type="button" class="seg-btn active" data-pnl-arm="ontology">온톨로지 GPT</button>
+              <button type="button" class="seg-btn" data-pnl-arm="no_ontology">일반 GPT</button>
             </div>
           </div>
           <div class="table-scroll">
@@ -181,7 +176,7 @@
           <div class="card-head"><h2>회차별 보유 및 다음 구간 수익률</h2></div>
           <div class="table-scroll">
             <table>
-              <thead id="simRoundsHead"><tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr></thead>
+              <thead id="simRoundsHead"><tr><th scope="col">결정일 (체결일)</th><th scope="col">온톨로지 보유</th><th scope="col">일반 GPT 보유</th><th scope="col">현금 온톨로지 / 일반</th><th scope="col">다음 구간 온톨로지 / 일반</th></tr></thead>
               <tbody id="simRoundsBody"></tbody>
             </table>
           </div>
@@ -326,10 +321,7 @@
             <table><thead><tr><th scope="col">공시 유형</th><th scope="col">방향</th><th scope="col">학습 사건</th><th scope="col">20일 CAR</th><th scope="col">학습 순효과</th><th scope="col">검증 사건</th><th scope="col">검증 순효과</th><th scope="col">판정</th></tr></thead><tbody id="btTable"></tbody></table>
           </div>
         </div>
-        <div class="two-cols">
-          <div class="card padded"><h2>온톨로지 비교 <span class="muted">· 합성 60문항</span></h2><div id="ablationBars"></div></div>
-          <div class="card padded"><h2>개체 연결 · 팩트체크</h2><dl class="fact-grid" id="evalSummaryBox"></dl></div>
-        </div>
+        <div class="card padded"><h2>개체 연결 · 팩트체크</h2><dl class="fact-grid" id="evalSummaryBox"></dl></div>
       </section>
     </main>
   </div>

@@ -6,7 +6,6 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.web import state
 from src.web.routes.advisor import router as advisor_router
 from src.web.routes.graph import router as graph_router
 from src.web.routes.ops import router as ops_router
@@ -24,7 +23,6 @@ app.include_router(advisor_router)
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    state._seed_simulation_if_needed(force=False)
     return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
 
 

@@ -22,7 +22,6 @@ def api_graph(
     view_mode: str = Query(default="core"),
 ) -> dict[str, Any]:
     """Return a clean, zero-overlap 4-column hierarchical governance subgraph."""
-    state._seed_simulation_if_needed(force=False)
     try:
         as_of = date.fromisoformat(as_of_date)
     except ValueError as exc:
@@ -47,7 +46,7 @@ def api_graph(
     # 기준일(as_of)에 유효한 지분 관계만 추려 (holder, target)별 최대 지분율 1건으로 정리
     active_by_pair: dict[tuple[str, str], Any] = {}
     for h in holdings:
-        if h.stake_pct < 5.0:
+        if h.match_stage == "MANUAL_REVIEW" or h.stake_pct < 5.0:
             continue
         if not (h.valid_from <= as_of and (h.valid_to is None or h.valid_to >= as_of)):
             continue
@@ -118,7 +117,7 @@ def api_graph(
     for h in top_in:
         u = graph.entities[h.holder_entity_id]
         desc = f"{u.entity_name}이(가) {focus_ent.entity_name} 지분 {h.stake_pct:.1f}% 보유 (공시 {h.rcept_no}, 기준일 {h.valid_from}, 매칭 {h.match_stage})"
-        _add_node(h.holder_entity_id, 0, "주주 / 모회사", desc)
+        _add_node(h.holder_entity_id, 0, "출자 주주", desc)
         edges.append(
             {
                 "id": h.holding_id,
@@ -135,7 +134,7 @@ def api_graph(
 
     for h in top_out:
         v = graph.entities[h.target_entity_id]
-        role = "상장 자회사" if v.stock_code else ("비상장 연결고리" if v.entity_type == "UnlistedEntity" else "비상장 출자법인")
+        role = "상장 피출자사" if v.stock_code else ("비상장 연결고리" if v.entity_type == "UnlistedEntity" else "비상장 출자법인")
         desc = f"{focus_ent.entity_name}이(가) {v.entity_name} 지분 {h.stake_pct:.1f}% 출자 (공시 {h.rcept_no}, 기준일 {h.valid_from}, 매칭 {h.match_stage})"
         _add_node(h.target_entity_id, 2, role, desc)
         edges.append(

@@ -171,10 +171,6 @@
     .btn-approve { color: var(--green); border-color: #b9decc; background: var(--green-soft); }
     .btn-ignore { color: var(--red); }
     .chart-svg { display: block; width: 100%; height: 195px; }
-    .bar-row + .bar-row { margin-top: 12px; }
-    .bar-label { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 5px; font-size: 12px; }
-    .bar-bg { height: 7px; border-radius: 999px; background: #e9edf7; overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 999px; background: #5268dc; }
     .fact-grid { display: grid; gap: 10px; }
     .fact-grid > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
     .controls-wide { display: grid; grid-template-columns: minmax(135px, .85fr) minmax(130px, .9fr) minmax(95px, .6fr) minmax(80px, .5fr) auto auto; gap: 10px; align-items: end; }
@@ -242,3 +238,5 @@
       .metric-label { font-size: 11px; }
       .metric-value { font-size: 20px; }
     }
+
+#simArmCards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }

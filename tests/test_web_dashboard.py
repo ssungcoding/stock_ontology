@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from src.web.app import app
 
 
-def test_web_dashboard_endpoints_in_process() -> None:
+def test_web_dashboard_endpoints_in_process(web_data) -> None:
     client = TestClient(app)
 
     r_html = client.get("/")

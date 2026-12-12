@@ -21,7 +21,7 @@ const EDGE_STYLES = {
   COLLATERAL: ["담보제공", "#258142", "6 2"],
 };
 const MATCH_NAMES = {
-  EXACT: "정확 일치", NORMALIZED: "표기 일치", CROSS_ALIAS: "별칭 일치",
+  OFFICIAL_ID: "식별번호 확정", EXACT: "정확 일치", NORMALIZED: "표기 일치", CROSS_ALIAS: "별칭 일치",
   MANUAL_REVIEW: "검수 후보", UNLISTED_FALLBACK: "미매칭", DISCLOSED_NAME: "원문 실명",
 };
 const EVENT_NAMES = {
@@ -262,7 +262,7 @@ function drawGraph() {
   const width = Math.max(500, usedCols.length * 260);
   const band = width / Math.max(usedCols.length, 1);
   const x = new Map(usedCols.map((index, i) => [index, band * (i + .5)]));
-  const titles = ["주주·모회사", "기준 기업", "직접 관계", "간접 관계"];
+  const titles = ["출자 주주", "기준 기업", "직접 관계", "간접 관계"];
   const gap = 56;
   const height = Math.max(405, Math.max(...cols.map(col => col.length)) * gap + 65);
   svg.style.minWidth = `${Math.round(width * .55)}px`;
@@ -687,16 +687,16 @@ function renderBacktest() {
     `;
   }).join("") || emptyRow(8, "저장된 백테스트가 없습니다.");
 
-  const labels = {
-    "1_table_schema_only": "테이블", "2_natural_language": "자연어 설명",
-    "3_ontology_plus_graph": "온톨로지·그래프", "4_ontology_with_repair": "온톨로지·질의 수리",
-  };
-  document.getElementById("ablationBars").innerHTML = Object.entries(overview.evals.ontology.accuracy_pct).map(([key, value]) => `
-    <div class="bar-row">
-      <div class="bar-label"><span>${safe(labels[key] || key)}</span><strong class="num">${value.toFixed(1)}%</strong></div>
-      <div class="bar-bg"><div class="bar-fill" style="width:${Number(value)}%"></div></div>
-    </div>
-  `).join("");
+  const scored = overview.evals.paired_holdings;
+  byId("pairedHoldings").hidden = !scored;
+  if (scored) {
+    byId("pairedScores").innerHTML = [
+      ["일반 GPT", scored.no_ontology], ["온톨로지 GPT", scored.ontology],
+    ].map(([label, hits]) => `
+      <div><dt>${label}</dt><dd class="num">${number(hits)} / ${number(scored.pairs)} 정답</dd></div>
+    `).join("");
+    byId("pairedNote").textContent = `${scored.period} 결산 · ${scored.model} · 두 보고 지분율과 차이를 모두 맞힌 문항 수입니다. 온톨로지에는 채점에 쓴 공시의 지분 정보가 들어 있습니다. 양측 정확 검정 p = ${scored.exact_two_sided_p}`;
+  }
 
   const er = overview.evals.er, fc = overview.evals.factcheck;
   byId("evalSummaryBox").innerHTML = `
@@ -928,51 +928,36 @@ async function loadSimulations(simId = "") {
     simCatalog = data.catalog || [];
     simDetail = data.selected;
   } catch {
-    byId("simArmCards").innerHTML = '<div class="card empty">저장된 실전 시뮬레이션을 불러오지 못했습니다.</div>';
+    byId("simArmCards").innerHTML = '<div class="card empty">저장된 과거 매매 결과를 불러오지 못했습니다.</div>';
     return;
   }
   const sel = byId("simSelect");
   if (!sel.options.length || simCatalog.length !== sel.options.length) {
     sel.replaceChildren(...simCatalog.map(c => new Option(
-      `${c.label} (O ${signed(c.ontology_return_pct)} / N ${signed(c.no_ontology_return_pct)})`,
+      `${c.label} (일반 ${signed(c.no_ontology_return_pct)} / 온톨로지 ${signed(c.ontology_return_pct)})`,
       c.sim_id,
     )));
   }
+  for (const id of ["btnCsvNo", "btnCsvOnt"]) byId(id).hidden = !simDetail;
   if (!simDetail) {
-    byId("simArmCards").innerHTML = '<div class="card empty">실전 백테스트 기록이 아직 없습니다. CLI simulate-config로 실행하세요.</div>';
+    byId("simArmCards").innerHTML = '<div class="card empty">두 GPT의 매매 기록이 아직 없습니다. CLI simulate-config로 실행하세요.</div>';
     return;
   }
   sel.value = simDetail.sim_id;
   byId("btnCsvOnt").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/ontology`;
   byId("btnCsvNo").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/no_ontology`;
-  const hasTxt = Boolean(simDetail.has_relation_text);
-  byId("btnCsvTxt").hidden = !hasTxt;
-  if (hasTxt) byId("btnCsvTxt").href = `/api/simulations/${encodeURIComponent(simDetail.sim_id)}/csv/relation_text`;
-  byId("btnPnlTxt").hidden = !hasTxt;
-  if (!hasTxt && simPnlArm === "relation_text") {
-    simPnlArm = "ontology";
-    byId("simPnlTabs").querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.pnlArm === "ontology"));
-  }
   byId("simSubtitle").textContent = `${simDetail.subtitle || simDetail.label} · 모델 ${simDetail.model} · 초기자본 ${number(simDetail.initial_equity_krw)}원 · 최종평가 ${simDetail.final_valuation_date}`;
 
   byId("simArmCards").innerHTML = metrics((simDetail.arm_cards || []).map(c => [
     c.label,
     signed(c.return_pct),
-    `${number(c.final_krw)}원 · MDD ${c.mdd_pct.toFixed(1)}% · Ret/|MDD| ${c.ret_to_mdd.toFixed(2)}`,
-    c.arm === "ontology",
+    `${number(c.final_krw)}원 · MDD ${c.mdd_pct.toFixed(1)}% · Ret/|MDD| ${c.ret_to_mdd?.toFixed(2) ?? "—"}`,
+    c.return_pct > Math.min(...simDetail.arm_cards.map(x => x.return_pct)),
   ]));
 
-  const metaParts = [`월별 Ontology 승률 ${simDetail.ont_monthly_wins}/${simDetail.rounds_count}회`];
-  if (simDetail.exact_topk_rounds) {
-    metaParts.push(`Top-K 원안 충실 O ${simDetail.exact_topk_rounds.ontology}/${simDetail.rounds_count} · N ${simDetail.exact_topk_rounds.no_ontology}/${simDetail.rounds_count}`);
-  }
-  if (simDetail.ontology_citation?.total) {
-    metaParts.push(`온톨로지 전용 근거 인용 ${simDetail.ontology_citation.cited}/${simDetail.ontology_citation.total}건 (${simDetail.ontology_citation.pct}%)`);
-  }
-  byId("simMetaNote").textContent = metaParts.join(" · ");
+  byId("simMetaNote").textContent = `온톨로지 수익률 우위 ${simDetail.ont_monthly_wins}/${simDetail.rounds_count}회 · 거래 비용 반영`;
 
   drawSimChart(simDetail.daily_series || []);
-  renderSimSwaps();
   renderSimPnl();
   renderSimRounds();
 }
@@ -986,11 +971,8 @@ function drawSimChart(series) {
     return;
   }
   const defs = [
-    ["ontology", "Ontology GPT", "#3e54ce", "2.8", ""],
-    ["relation_text", "관계 사실 평문 GPT", "#7952c5", "2.2", "8 3"],
-    ["no_ontology", "No-Ontology GPT", "#087557", "2.4", ""],
-    ["kospi", "KOSPI 단순 보유", "#ab3047", "1.7", "6 4"],
-    ["equal_weight", "50종목 균등 보유", "#925418", "1.7", "3 3"],
+    ["ontology", "온톨로지 GPT", "#3e54ce", "2.8", ""],
+    ["no_ontology", "일반 GPT", "#087557", "2.4", ""],
   ].filter(([k]) => series.some(r => r[k] != null));
 
   leg.innerHTML = defs.map(([, label, color]) =>
@@ -1027,34 +1009,6 @@ function drawSimChart(series) {
   svg.innerHTML = `${grid}${zeroLine}${lines}${xLabels}`;
 }
 
-function renderSimSwaps() {
-  const card = byId("simSwapsCard");
-  const swaps = simDetail?.swaps || [];
-  if (!swaps.length) {
-    card.hidden = true;
-    return;
-  }
-  card.hidden = false;
-  byId("simSwapsBody").innerHTML = swaps.map(s => {
-    if (s.unchanged) {
-      return `<tr><td class="num">${safe(s.decision_date)}</td><td colspan="2" class="muted">동일 Top-5 유지 (교체 없음)</td><td class="num">${signed(s.diff_pp, "%p")}</td></tr>`;
-    }
-    const promHtml = s.promoted.map(p => `<div><strong class="pos-txt">+ ${safe(p.name)}</strong> <span class="muted">${safe(p.rationale)}</span></div>`).join("");
-    const demHtml = s.demoted.map(d => `<div><strong class="neg-txt">− ${safe(d.name)}</strong> <span class="muted">${safe(d.rationale)}</span></div>`).join("");
-    const effectHtml = s.net_effect_krw != null
-      ? `<div class="muted">1회차 순효과 ${s.net_effect_krw >= 0 ? "+" : ""}${number(s.net_effect_krw)}원</div>`
-      : "";
-    return `
-      <tr>
-        <td class="num">${safe(s.decision_date)}</td>
-        <td class="stack">${promHtml || "—"}</td>
-        <td class="stack">${demHtml || "—"}</td>
-        <td class="num"><span class="badge ${s.diff_pp > 0 ? "b-ok" : s.diff_pp < 0 ? "b-miss" : ""}">${signed(s.diff_pp, "%p")}</span>${effectHtml}</td>
-      </tr>
-    `;
-  }).join("");
-}
-
 function renderSimPnl() {
   const rows = simDetail?.traded_pnl?.[simPnlArm] || [];
   byId("simPnlBody").innerHTML = rows.map(r => `
@@ -1071,23 +1025,7 @@ function renderSimPnl() {
 
 function renderSimRounds() {
   const rows = simDetail?.rounds || [];
-  const hasTxt = Boolean(simDetail?.has_relation_text);
-  const head = byId("simRoundsHead");
-  if (head) {
-    head.innerHTML = hasTxt
-      ? `<tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">관계 평문 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / T / N</th><th scope="col">다음 구간 O / T / N</th></tr>`
-      : `<tr><th scope="col">결정일 (체결일)</th><th scope="col">Ontology 보유</th><th scope="col">No-Ontology 보유</th><th scope="col">현금 O / N</th><th scope="col">다음 구간 O / N</th></tr>`;
-  }
-  byId("simRoundsBody").innerHTML = rows.map(r => hasTxt ? `
-    <tr>
-      <td class="num stack"><strong>${safe(r.decision_date)}</strong><div class="muted">체결 ${safe(r.execution_date)}</div></td>
-      <td class="path-text">${safe(r.ont_holdings.join(", ") || "현금 100%")}</td>
-      <td class="path-text">${safe((r.txt_holdings || []).join(", ") || "현금 100%")}</td>
-      <td class="path-text">${safe(r.no_holdings.join(", ") || "현금 100%")}</td>
-      <td class="num">${r.cash_o_pct.toFixed(1)}% / ${r.cash_t_pct != null ? r.cash_t_pct.toFixed(1) + "%" : "—"} / ${r.cash_n_pct.toFixed(1)}%</td>
-      <td class="num"><span class="${clsSign(r.next_ret_o_pct)}">${signed(r.next_ret_o_pct)}</span> / <span class="${clsSign(r.next_ret_t_pct)}">${r.next_ret_t_pct != null ? signed(r.next_ret_t_pct) : "—"}</span> / <span class="${clsSign(r.next_ret_n_pct)}">${signed(r.next_ret_n_pct)}</span> <span class="badge ${r.diff_pp > 0 ? "b-ok" : r.diff_pp < 0 ? "b-miss" : ""}">${signed(r.diff_pp, "%p")}</span></td>
-    </tr>
-  ` : `
+  byId("simRoundsBody").innerHTML = rows.map(r => `
     <tr>
       <td class="num stack"><strong>${safe(r.decision_date)}</strong><div class="muted">체결 ${safe(r.execution_date)}</div></td>
       <td class="path-text">${safe(r.ont_holdings.join(", ") || "현금 100%")}</td>
@@ -1095,7 +1033,7 @@ function renderSimRounds() {
       <td class="num">${r.cash_o_pct.toFixed(1)}% / ${r.cash_n_pct.toFixed(1)}%</td>
       <td class="num"><span class="${clsSign(r.next_ret_o_pct)}">${signed(r.next_ret_o_pct)}</span> / <span class="${clsSign(r.next_ret_n_pct)}">${signed(r.next_ret_n_pct)}</span> <span class="badge ${r.diff_pp > 0 ? "b-ok" : r.diff_pp < 0 ? "b-miss" : ""}">${signed(r.diff_pp, "%p")}</span></td>
     </tr>
-  `).join("") || emptyRow(hasTxt ? 6 : 5, "회차 기록이 없습니다.");
+  `).join("") || emptyRow(5, "회차 기록이 없습니다.");
 }
 
 byId("advisorDate").addEventListener("change", () => loadAdvisorTab({ autoRec: true }));

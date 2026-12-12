@@ -19,7 +19,6 @@ from src.web.state import (
     _build_pipeline_summary,
     _get_eval_metrics,
     _require_admin_if_remote,
-    _seed_simulation_if_needed,
 )
 
 router = APIRouter()
@@ -27,7 +26,6 @@ router = APIRouter()
 
 @router.get("/api/overview")
 def api_overview() -> dict[str, Any]:
-    _seed_simulation_if_needed(force=False)
     s = load_settings(persist_salt=False)
     repo = LocalFileRepository(s.data_dir / "state")
     entities, persons, holdings, tenures, events, gold_prices, _ = repo.load_gold()
@@ -39,15 +37,21 @@ def api_overview() -> dict[str, Any]:
     poc_path = s.data_dir / "semantic" / "v_credit_contract_poc.json"
     credit_poc = json.loads(poc_path.read_text(encoding="utf-8")) if poc_path.exists() else None
 
+    paired_path = s.data_dir / "paired_holdings" / "summary.json"
+    paired = json.loads(paired_path.read_text(encoding="utf-8")) if paired_path.exists() else None
     real_markers = {"00126380", "00117212", "00300557", "00153861", "00181712"}
     is_live_data = any(e.entity_id in real_markers for e in entities)
 
     # 연결 수(지분 + 채무보증/금전대여) 계산 → 상장사·연결 많은 순으로 정렬
     deg = Counter()
     for h in holdings:
+        if h.match_stage == "MANUAL_REVIEW":
+            continue
         deg[h.holder_entity_id] += 1
         deg[h.target_entity_id] += 1
     for c in contracts:
+        if c.match_stage == "MANUAL_REVIEW":
+            continue
         deg[c.provider_entity_id] += 1
         deg[c.counterparty_entity_id] += 1
     document_entities = {}
@@ -133,7 +137,7 @@ def api_overview() -> dict[str, Any]:
         ),
         "credit_contract_poc": credit_poc,
         "backtest_rules": go_nogo,
-        "evals": _get_eval_metrics(),
+        "evals": {**_get_eval_metrics(), "paired_holdings": paired},
         "alerts": merged_alerts,
         "positions": [asdict(p) for p in positions],
         "snapshots": [asdict(sn) for sn in snapshots],

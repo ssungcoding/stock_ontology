@@ -75,7 +75,7 @@ def test_subsidiary_vs_external_credit_separation() -> None:
             ),
         ],
     )
-    payload = build_decision_input(data, as_of, {}, with_ontology=True, initial_decision=True, fee_pct=0.25)
+    payload = build_decision_input(data, as_of)
     cs = {x["entity_id"]: x for x in payload["ontology"]["company_summaries"]}
     assert cs["SE"]["subsidiary_credit_eq_pct"] == 22.6
     assert cs["SE"]["external_credit_eq_pct"] == 0.0
@@ -137,7 +137,7 @@ def test_deterministic_2stage_advisor_demotes_risk_and_allocates_shares() -> Non
     assert "DART 온톨로지 2단계 AI 투자 브리프" in md and "ORD_PROMO" in md
 
 
-def test_web_platform_endpoints_end_to_end() -> None:
+def test_web_platform_endpoints_end_to_end(web_data) -> None:
     """FastAPI 웹 플랫폼의 신규 엔드포인트(스크리너·추천·도시에·시뮬레이션·CSV) 전수 검증."""
     client = TestClient(app)
 
@@ -173,11 +173,8 @@ def test_web_platform_endpoints_end_to_end() -> None:
         r_csv = client.get(f"/api/simulations/{sim_id}/csv/ontology")
         assert r_csv.status_code == 200
         assert "체결일" in r_csv.content.decode("utf-8-sig")
-        if sim_data["selected"].get("has_relation_text"):
-            r_csv_txt = client.get(f"/api/simulations/{sim_id}/csv/relation_text")
-            assert r_csv_txt.status_code == 200
-            assert "체결일" in r_csv_txt.content.decode("utf-8-sig")
-            assert "txt_holdings" in sim_data["selected"]["rounds"][0]
+        assert {c["arm"] for c in sim_data["selected"]["arm_cards"]} == {"ontology", "no_ontology"}
+        assert client.get(f"/api/simulations/{sim_id}/csv/other").status_code == 404
         # 대시보드 종목별 총손익 합계가 최종 평가 KPI 손익과 반올림 오차(종목당 2원) 이내로 일치해야 함
         sel = sim_data["selected"]
         init_eq = sel["initial_equity_krw"]

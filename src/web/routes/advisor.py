@@ -8,7 +8,6 @@ from fastapi.responses import Response
 
 from src.strategy.screener import render_recommendation_markdown, run_recommendation
 from src.strategy.sim_analytics import (
-    build_company_dossier,
     discover_simulations,
     export_simulation_csv_bytes,
     load_simulation_detail,
@@ -21,7 +20,6 @@ from src.web.state import (
     _get_screener_cached,
     _require_admin_if_remote,
     _resolve_as_of,
-    _seed_simulation_if_needed,
 )
 
 router = APIRouter()
@@ -30,7 +28,6 @@ router = APIRouter()
 @router.get("/api/screener")
 def api_screener(as_of_date: str | None = Query(default=None)) -> dict[str, Any]:
     """KOSPI 50 온톨로지 인텔리전스 스크리너(PIT 시세·재무·업종/계열사 모멘텀·수주·보증·연결이벤트)."""
-    _seed_simulation_if_needed(force=False)
     try:
         data = _get_monthly_data()
     except Exception as exc:
@@ -42,7 +39,6 @@ def api_screener(as_of_date: str | None = Query(default=None)) -> dict[str, Any]
 @router.get("/api/company/{entity_id}/dossier")
 def api_company_dossier(entity_id: str, as_of_date: str | None = Query(default=None)) -> dict[str, Any]:
     """단일 기업의 PIT 재무·추세·수주·외부/종속 보증·연결이벤트 도시에."""
-    _seed_simulation_if_needed(force=False)
     try:
         data = _get_monthly_data()
     except Exception as exc:
@@ -53,10 +49,7 @@ def api_company_dossier(entity_id: str, as_of_date: str | None = Query(default=N
         row = next((r for r in scr["stocks"] if r["entity_id"] == entity_id), None)
         if row is not None:
             return {"available": True, "as_of": scr["as_of"], "benchmark_context": scr["benchmark_context"], **row}
-    dossier = build_company_dossier(data, entity_id, as_of)
-    if dossier is None:
-        return {"entity_id": entity_id, "as_of": as_of.isoformat(), "available": False}
-    return {"available": True, **dossier}
+    return {"entity_id": entity_id, "as_of": as_of.isoformat(), "available": False}
 
 
 @router.post("/api/recommend")
@@ -64,7 +57,6 @@ def api_recommend(req: RecommendRequest, request: Request) -> dict[str, Any]:
     """2단계(Base Top-10 → Ontology 그래프 리랭킹) 실전 포트폴리오 추천 실행."""
     if req.live:
         _require_admin_if_remote(request)
-    _seed_simulation_if_needed(force=False)
     try:
         data = _get_monthly_data()
     except Exception as exc:
@@ -91,7 +83,7 @@ def api_recommend(req: RecommendRequest, request: Request) -> dict[str, Any]:
 
 @router.get("/api/simulations")
 def api_simulations(sim_id: str | None = Query(default=None)) -> dict[str, Any]:
-    """저장된 워크포워드 시뮬레이션 목록 및 선택된 실험의 상세 데이터."""
+    """웹 검색을 사용한 두 GPT의 과거 매매 비교."""
     root = _data_root()
     catalog = discover_simulations(root)
     if not catalog:

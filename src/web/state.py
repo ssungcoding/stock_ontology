@@ -14,13 +14,8 @@ from pydantic import BaseModel, Field
 
 from eval.er_benchmark import run_er_benchmark
 from eval.factcheck_eval import run_factcheck_200_eval
-from eval.ontology_ablation import run_ontology_ablation
 from src.agent.hitl import DecisionType
 from src.core.config import load_settings
-from src.core.fixtures import generate_realistic_5y_raw_dataset
-from src.core.repository import LocalFileRepository
-from src.pipelines.backfill import run_backfill
-from src.pipelines.daily_batch import run_daily_batch
 from src.strategy.market_data import MonthlyData, load_monthly_data
 from src.strategy.screener import build_universe_screener, load_universe_ids
 
@@ -160,32 +155,11 @@ def _state_dir() -> Path:
     return _data_root() / "state"
 
 
-def _seed_simulation_if_needed(force: bool = False) -> None:
-    s = load_settings(persist_salt=False)
-    state_dir = s.data_dir / "state"
-    ent_p = state_dir / "gold_entities.json"
-    snap_p = state_dir / "ops_snapshots.json"
-    # 매 요청마다 전체 gold/ops 파일을 디스크에서 파싱하지 않고 비어있지 않은 상태 파일 존재만 O(1) 확인
-    if not force and ent_p.exists() and snap_p.exists() and ent_p.stat().st_size > 2 and snap_p.stat().st_size > 2:
-        return
-    repo = LocalFileRepository(state_dir)
-    _, _, _, _, snapshots = repo.load_ops_bundle()
-    entities, _, _, _, _, _, _ = repo.load_gold()
-    if not force and entities and snapshots:
-        return
-
-    run_backfill(s, mode="fixture")
-    raw = generate_realistic_5y_raw_dataset()
-    for idx, dt in enumerate(raw.forward_dates):
-        run_daily_batch(s, target_date=dt, mode="fixture", auto_approve_for_sim=(idx == 0))
-
-
 def _get_eval_metrics() -> dict[str, Any]:
     global _EVAL_CACHE
     if _EVAL_CACHE is None:
         _EVAL_CACHE = {
             "er": run_er_benchmark(),
-            "ontology": run_ontology_ablation(),
             "factcheck": run_factcheck_200_eval(),
         }
     return _EVAL_CACHE
